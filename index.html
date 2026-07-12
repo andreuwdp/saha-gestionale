@@ -2011,6 +2011,21 @@ async function renderStoricoSummary(sales, isDip) {
   if (pc) pc.style.display = isDip ? 'none' : '';
 }
 
+// Scarica TUTTE le vendite (solo i campi per i totali), paginando a blocchi di
+// 1000 per superare il limite di riga di Supabase. Serve al riepilogo del capo.
+async function fetchAllSalesLight() {
+  var all = [], from = 0, size = 1000;
+  while (true) {
+    const { data, error } = await sb.from('sales').select('total,product_id,qty')
+      .order('created_at', { ascending: false }).range(from, from + size - 1);
+    if (error || !data || !data.length) break;
+    all = all.concat(data);
+    if (data.length < size) break;
+    from += size;
+  }
+  return all;
+}
+
 async function loadStorico() {
   const isDip = currentProfile?.ruolo === 'dipendente';
   var query = sb.from('sales').select('*').order('created_at',{ascending:false});
@@ -2023,7 +2038,14 @@ async function loadStorico() {
   }
   const { data } = await query;
   allSales = data || [];
-  renderStoricoSummary(allSales, isDip);
+  // Riepilogo: per il capo su TUTTE le vendite (non solo le 200 in tabella),
+  // altrimenti Incassato/Guadagno restano fermi su una finestra di 200.
+  if (isDip) {
+    renderStoricoSummary(allSales, isDip);
+  } else {
+    const allForSum = await fetchAllSalesLight();
+    renderStoricoSummary(allForSum.length ? allForSum : allSales, isDip);
+  }
   const tb = document.getElementById('storico-tbody');
   if (!allSales.length) { tb.innerHTML='<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">'+(isDip?'Nessuna vendita tua oggi.':'Nessuna vendita.')+'</td></tr>'; return; }
   tb.innerHTML = allSales.map(s=>`<tr>
@@ -3434,7 +3456,10 @@ async function shopifyProcessOrders(silent) {
     if (existing) continue;
 
     for (const item of (o.line_items || [])) {
-      await sb.from('sales').insert({
+      // Trovo prima il prodotto: così salvo product_id nella vendita (serve al
+      // calcolo del costo/guadagno nello Storico) e scalo la scorta.
+      const prod = await shopifyFindProductForItem(item, byName);
+      const sale = {
         product_name: item.title,
         brand: item.vendor || '',
         qty: item.quantity,
@@ -3443,8 +3468,9 @@ async function shopifyProcessOrders(silent) {
         channel: 'shopify',
         user_name: 'Shopify',
         shopify_order_id: String(o.id)
-      });
-      const prod = await shopifyFindProductForItem(item, byName);
+      };
+      if (prod) sale.product_id = prod.id;
+      await sb.from('sales').insert(sale);
       if (prod) {
         const newQty = Math.max(0, (prod.qty || 0) - item.quantity);
         await sb.from('products').update({ qty: newQty, sold: (prod.sold || 0) + item.quantity }).eq('id', prod.id);
