@@ -936,6 +936,25 @@ tr:hover td{background:var(--gold-glow);}
     <div class="form-g"><label>Quantità in stock</label><input type="number" id="mes-qty" min="0"></div>
     <div class="form-g"><label>Soglia allerta</label><input type="number" id="mes-threshold" min="0"></div>
   </div>
+  <div class="form-row">
+    <div class="form-g"><label>Genere (collezione Shopify)</label><select id="mes-genere">
+      <option value="">— non impostato —</option>
+      <option value="Uomo">Uomo</option>
+      <option value="Donna">Donna</option>
+      <option value="Unisex">Unisex</option>
+    </select></div>
+    <div class="form-g"><label>Famiglia olfattiva (collezione Shopify)</label><select id="mes-famiglia">
+      <option value="">— non impostata —</option>
+      <option value="Ambrati">Ambrati</option>
+      <option value="Legnosi">Legnosi</option>
+      <option value="Orientali">Orientali &amp; Oud</option>
+      <option value="Gourmand">Gourmand</option>
+      <option value="Floreali">Floreali</option>
+      <option value="Speziati">Speziati</option>
+      <option value="Agrumati">Agrumati &amp; Freschi</option>
+      <option value="Acquatici">Acquatici</option>
+    </select></div>
+  </div>
   <div class="form-g"><label>Note</label><textarea id="mes-notes" rows="2"></textarea></div>
   <button class="btn btn-gold" style="width:100%;margin-top:4px;" id="mes-confirm" onclick="saveEditProduct()"><i class="ti ti-device-floppy"></i> Salva modifiche</button>
 </div></div>
@@ -1472,6 +1491,8 @@ function openEditStock(id) {
   document.getElementById('mes-qty').value = p.qty || 0;
   document.getElementById('mes-threshold').value = p.threshold || 3;
   document.getElementById('mes-notes').value = p.notes || '';
+  var gEl = document.getElementById('mes-genere'); if (gEl) gEl.value = p.genere || '';
+  var fEl = document.getElementById('mes-famiglia'); if (fEl) fEl.value = p.famiglia || '';
   openModal('modal-edit-stock');
 }
 
@@ -1489,12 +1510,21 @@ async function saveEditProduct() {
     qty: parseInt(document.getElementById('mes-qty').value) || 0,
     threshold: parseInt(document.getElementById('mes-threshold').value) || 3,
     notes: document.getElementById('mes-notes').value.trim(),
+    genere: (document.getElementById('mes-genere')||{}).value || null,
+    famiglia: (document.getElementById('mes-famiglia')||{}).value || null,
     updated_at: new Date().toISOString()
   };
   if (!updates.name) { toast('Il nome è obbligatorio','warning'); return; }
-  const { error } = await sb.from('products').update(updates).eq('id', id);
+  let { error } = await sb.from('products').update(updates).eq('id', id);
+  // Se le colonne genere/famiglia non esistono ancora su Supabase, salva senza di esse.
+  if (error && /genere|famiglia|column/i.test(error.message||'')) {
+    const u2 = Object.assign({}, updates); delete u2.genere; delete u2.famiglia;
+    const retry = await sb.from('products').update(u2).eq('id', id); error = retry.error;
+    if (!error) toast('Salvato, ma aggiungi le colonne "genere" e "famiglia" su Supabase per le collezioni Shopify','warning');
+  }
   if (error) { toast('Errore aggiornamento: '+error.message,'danger'); return; }
   autoPushStock(id); // se collegato a Shopify, aggiorna subito la scorta online
+  autoPushTags(id);  // se collegato, invia genere/famiglia come tag → collezioni smart
   // Log changes
   var changes = [];
   if (p.name !== updates.name) changes.push('nome: '+p.name+'→'+updates.name);
@@ -3046,6 +3076,38 @@ async function autoPushStock(productId) {
     const locationId = await getShopifyLocationId();
     if (locationId) await pushStockOne(p, locationId);
   } catch (e) { console.log('autoPushStock:', e.message); }
+}
+
+// Tag "gestiti" dal gestionale per le collezioni smart Shopify (Genere + Famiglia).
+const SH_GENERE_TAGS = ['Uomo','Donna','Unisex'];
+const SH_FAMIGLIA_TAGS = ['Ambrati','Legnosi','Orientali','Gourmand','Floreali','Speziati','Agrumati','Acquatici'];
+
+// Invia a Shopify il genere/famiglia del prodotto come TAG, così entra da solo nelle
+// collezioni smart (regola "tag = X"). Sostituisce solo i tag gestiti, preserva gli
+// altri (marca, ecc.). Best-effort: non blocca il salvataggio se qualcosa va storto.
+async function autoPushTags(productId) {
+  try {
+    if (!productId || typeof shopifyConfig === 'undefined' || !shopifyConfig || !shopifyConfig.connected) return;
+    const { data } = await sb.from('products').select('*').eq('id', productId).limit(1);
+    const p = data && data[0];
+    if (!p || !p.shopify_variant_id) return;
+    // Serve il product_id Shopify (le collezioni ragionano per prodotto, non variante).
+    let pid = p.shopify_product_id;
+    if (!pid || String(pid).trim() === '') {
+      const vd = await shopifyApi('variants/' + p.shopify_variant_id + '.json');
+      pid = vd && vd.variant && vd.variant.product_id;
+      if (pid) { try { await sb.from('products').update({ shopify_product_id: String(pid) }).eq('id', p.id); } catch(_){} }
+    }
+    if (!pid) return;
+    const prod = await shopifyApi('products/' + pid + '.json?fields=id,tags');
+    const cur = (prod && prod.product && prod.product.tags ? prod.product.tags.split(',') : []).map(t => t.trim()).filter(Boolean);
+    const managed = new Set([...SH_GENERE_TAGS, ...SH_FAMIGLIA_TAGS]);
+    let tags = cur.filter(t => !managed.has(t));
+    if (p.genere && SH_GENERE_TAGS.includes(p.genere)) tags.push(p.genere);
+    if (p.famiglia && SH_FAMIGLIA_TAGS.includes(p.famiglia)) tags.push(p.famiglia);
+    tags = [...new Set(tags)];
+    await shopifyApi('products/' + pid + '.json', 'PUT', { product: { id: Number(pid), tags: tags.join(', ') } });
+  } catch (e) { console.log('autoPushTags:', e.message); }
 }
 
 async function shopifySendStock() {
