@@ -590,7 +590,7 @@ tr:hover td{background:var(--gold-glow);}
       <div class="form-g"><label>Brand</label><input type="text" id="np-brand" placeholder="es. Swiss Arabian"></div>
       <div class="form-row">
         <div class="form-g"><label>Barcode/SKU *</label><input type="text" id="np-barcode" placeholder="es. 6291106819900"></div>
-        <div class="form-g"><label>Categoria</label><select id="np-cat"><option>Oud</option><option>Musc</option><option>Rose & Floreali</option><option>Bakhour</option><option>Unisex</option><option>Accessori</option></select></div>
+        <div class="form-g"><label>Categoria</label><select id="np-cat" onchange="catAddNew(this)"><option>Oud</option><option>Musc</option><option>Rose & Floreali</option><option>Bakhour</option><option>Unisex</option><option>Accessori</option><option value="__add__">＋ Aggiungi categoria…</option></select></div>
       </div>
       <div class="form-row">
         <div class="form-g"><label>Prezzo vendita (€)</label><input type="number" id="np-price" placeholder="45.00" step="0.01"></div>
@@ -901,7 +901,7 @@ tr:hover td{background:var(--gold-glow);}
   <div class="modal-title">Aggiungi prodotto</div><div class="modal-sub">Inserisci i dati del nuovo articolo</div>
   <div class="form-g"><label>Nome *</label><input type="text" id="m-np-name" placeholder="Nome prodotto"></div>
   <div class="form-g"><label>Brand</label><input type="text" id="m-np-brand" placeholder="Brand"></div>
-  <div class="form-row"><div class="form-g"><label>Barcode *</label><input type="text" id="m-np-barcode"></div><div class="form-g"><label>Categoria</label><select id="m-np-cat"><option>Oud</option><option>Musc</option><option>Rose & Floreali</option><option>Bakhour</option><option>Unisex</option><option>Accessori</option></select></div></div>
+  <div class="form-row"><div class="form-g"><label>Barcode *</label><input type="text" id="m-np-barcode"></div><div class="form-g"><label>Categoria</label><select id="m-np-cat" onchange="catAddNew(this)"><option>Oud</option><option>Musc</option><option>Rose & Floreali</option><option>Bakhour</option><option>Unisex</option><option>Accessori</option><option value="__add__">＋ Aggiungi categoria…</option></select></div></div>
   <div class="form-row"><div class="form-g"><label>Prezzo €</label><input type="number" id="m-np-price" step="0.01"></div><div class="form-g"><label>Quantità</label><input type="number" id="m-np-qty" min="0"></div></div>
   <div class="form-g"><label>Soglia allerta</label><input type="number" id="m-np-threshold" value="3" min="0"></div>
   <button class="btn btn-gold" style="width:100%;margin-top:4px;" onclick="saveProductModal()"><i class="ti ti-device-floppy"></i> Salva</button>
@@ -926,7 +926,7 @@ tr:hover td{background:var(--gold-glow);}
   <div class="form-g"><label>Brand</label><input type="text" id="mes-brand"></div>
   <div class="form-row">
     <div class="form-g"><label>Barcode / SKU</label><input type="text" id="mes-barcode"></div>
-    <div class="form-g"><label>Categoria</label><select id="mes-cat"><option>Oud</option><option>Musc</option><option>Rose & Floreali</option><option>Bakhour</option><option>Unisex</option><option>Accessori</option></select></div>
+    <div class="form-g"><label>Categoria</label><select id="mes-cat" onchange="catAddNew(this)"><option>Oud</option><option>Musc</option><option>Rose & Floreali</option><option>Bakhour</option><option>Unisex</option><option>Accessori</option><option value="__add__">＋ Aggiungi categoria…</option></select></div>
   </div>
   <div class="form-row">
     <div class="form-g"><label>Prezzo vendita (€)</label><input type="number" id="mes-price" step="0.01"></div>
@@ -1381,6 +1381,30 @@ async function loadDashboard() {
 // ══════════════════════════════════════════════════════════
 // PRODUCTS
 // ══════════════════════════════════════════════════════════
+// ── Categorie: base + personalizzate (aggiunte dall'utente, salvate localmente) ──
+const CAT_BASE = ['Oud','Musc','Rose & Floreali','Bakhour','Unisex','Accessori'];
+function getCustomCats(){ try { return JSON.parse(localStorage.getItem('saha_custom_cats')||'[]'); } catch(_){ return []; } }
+function saveCustomCat(c){ const l=getCustomCats(); if(c && !l.includes(c)){ l.push(c); localStorage.setItem('saha_custom_cats', JSON.stringify(l)); } }
+function allCats(current){
+  const fromProd = (typeof allProducts!=='undefined' && allProducts) ? allProducts.map(p=>p.cat).filter(Boolean) : [];
+  return [...new Set([...CAT_BASE, ...getCustomCats(), ...fromProd, ...(current?[current]:[])])];
+}
+// Riempie un <select> categoria con tutte le categorie note + l'opzione "aggiungi".
+function fillCatSelect(id, current){
+  const el = document.getElementById(id); if(!el) return;
+  const cur = (current!=null && current!=='') ? current : el.value;
+  el.innerHTML = allCats(cur).map(c=>`<option${c===cur?' selected':''}>${c}</option>`).join('')
+    + '<option value="__add__">＋ Aggiungi categoria…</option>';
+}
+// Gestisce la scelta "＋ Aggiungi categoria…": chiede il nome, la salva e la seleziona.
+function catAddNew(sel){
+  if(!sel || sel.value!=='__add__') return;
+  const name = (prompt('Nome della nuova categoria:')||'').trim();
+  if(!name){ fillCatSelect(sel.id, allCats()[0]); return; }
+  saveCustomCat(name);
+  fillCatSelect(sel.id, name);
+}
+
 async function loadProducts() {
   const q = document.getElementById('search-mag')?.value?.toLowerCase()||'';
   const cat = document.getElementById('filter-cat')?.value||'';
@@ -1388,6 +1412,7 @@ async function loadProducts() {
   if (cat) query = query.eq('cat', cat);
   const { data } = await query;
   allProducts = data || [];
+  fillCatSelect('np-cat'); fillCatSelect('m-np-cat');
   filterProducts();
 }
 
@@ -1485,7 +1510,7 @@ function openEditStock(id) {
   document.getElementById('mes-name').value = p.name || '';
   document.getElementById('mes-brand').value = p.brand || '';
   document.getElementById('mes-barcode').value = p.barcode || '';
-  document.getElementById('mes-cat').value = p.cat || 'Unisex';
+  fillCatSelect('mes-cat', p.cat || 'Unisex');
   document.getElementById('mes-price').value = p.price || 0;
   document.getElementById('mes-cost').value = p.cost || 0;
   document.getElementById('mes-qty').value = p.qty || 0;
