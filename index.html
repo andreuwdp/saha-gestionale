@@ -1138,6 +1138,7 @@ async function initApp(user) {
     setInterval(updatePresenzaClock, 1000);
     updatePresenzaClock();
     ensureShopifyConnection();   // verifica da sola il collegamento (non dipende dal pulsante)
+    startStockQueueDrain();      // rimanda le scorte rimaste indietro (coda persistente)
     startShopifyOrderAutoSync(); // controllo automatico ordini Shopify → scorte
     console.log('initApp complete');
   } catch(e) {
@@ -2849,6 +2850,12 @@ function updateShopifyStatus() {
   const badge = document.getElementById('sh-conn-badge');
   badge.className = connected ? 'badge badge-ok' : 'badge badge-warn';
   badge.textContent = connected ? 'Connesso: ' + (shopifyConfig.shopName||'') : 'Non connesso';
+  // Scorte ancora da mandare: meglio vederlo sul badge che scoprirlo fra un mese.
+  const inCoda = (typeof shQueueRead === 'function') ? shQueueRead().length : 0;
+  if (inCoda) {
+    badge.className = 'badge badge-warn';
+    badge.textContent += ' · ' + inCoda + ' ' + (inCoda === 1 ? 'scorta da inviare' : 'scorte da inviare');
+  }
   document.getElementById('sh-import-btn').disabled = !connected;
   document.getElementById('sh-send-btn').disabled = !connected;
   document.getElementById('sh-orders-btn').disabled = !connected;
@@ -3123,32 +3130,115 @@ async function pushStockOne(p, locationId) {
 // se Shopify non è collegato o il prodotto non è collegato non fa nulla; gli
 // errori non bloccano l'operazione principale. Rilegge la riga così invia la
 // quantità aggiornata appena scritta sul DB.
+// CODA DI INVIO SCORTE, persistente in localStorage.
+// autoPushStock veniva lanciata senza await: se subito dopo la conferma di una
+// vendita la pagina cambiava schermata o si ricaricava, la richiesta moriva a
+// meta' e la scorta restava indietro in silenzio (21/07/2026: 19 prodotti
+// disallineati, 14 dei quali di ESATTAMENTE un'unita' = una vendita persa).
+// Ora ogni invio entra prima in coda e ne esce solo a conferma ricevuta: se
+// fallisce o viene interrotto riparte da solo, anche dopo un riavvio dell'app.
+const SH_QUEUE_KEY = 'saha_shopify_queue';
+const SH_QUEUE_MAX_TRIES = 20;
+
+function shQueueRead() {
+  try { const a = JSON.parse(localStorage.getItem(SH_QUEUE_KEY) || '[]'); return Array.isArray(a) ? a : []; }
+  catch (_) { return []; }
+}
+function shQueueWrite(a) {
+  try { localStorage.setItem(SH_QUEUE_KEY, JSON.stringify(a.slice(-500))); } catch (_) {}
+}
+function shQueueAdd(productId) {
+  if (!productId) return;
+  const q = shQueueRead();
+  const i = q.findIndex(x => String(x.id) === String(productId));
+  // Una sola voce per prodotto: la quantita' viene riletta dal DB al momento
+  // dell'invio, quindi tenere solo la piu' recente e' sempre corretto.
+  if (i >= 0) q[i].ts = Date.now();
+  else q.push({ id: productId, ts: Date.now(), tries: 0 });
+  shQueueWrite(q);
+}
+function shQueueRemove(productId) {
+  shQueueWrite(shQueueRead().filter(x => String(x.id) !== String(productId)));
+}
+
+// Invia ORA la scorta di un prodotto. { ok } oppure { ok:false, reason, fatal }.
+// fatal = riprovare non serve (prodotto non collegato): si toglie dalla coda.
+async function shSendStockNow(productId) {
+  if (!shopifyConfig.connected) {
+    const ok = await ensureShopifyConnection();
+    if (!ok) return { ok: false, reason: 'gestionale non connesso a Shopify' };
+  }
+  const { data } = await sb.from('products').select('*').eq('id', productId).limit(1);
+  const p = data && data[0];
+  if (!p) return { ok: false, reason: 'prodotto non trovato', fatal: true };
+  if (!p.shopify_variant_id) return { ok: false, reason: '"' + p.name + '" non è collegato a Shopify', fatal: true };
+  const loc = await getShopifyLocationId();
+  if (!loc) return { ok: false, reason: 'magazzino Shopify non trovato' };
+  const done = await pushStockOne(p, loc);
+  return done ? { ok: true, name: p.name } : { ok: false, reason: 'invio rifiutato da Shopify' };
+}
+
 async function autoPushStock(productId) {
+  if (!productId || typeof shopifyConfig === 'undefined' || !shopifyConfig) return;
+  if (shopifyConfig.manualDisconnect) return; // scollegato apposta: non e' un errore
+  shQueueAdd(productId); // prima in coda: se questo invio muore, resta il promemoria
   try {
-    if (!productId || typeof shopifyConfig === 'undefined' || !shopifyConfig) return;
-    if (!shopifyConfig.connected) {
-      const ok = await ensureShopifyConnection();
-      // Se è stato scollegato apposta non è un errore: si tace.
-      if (!ok) {
-        if (!shopifyConfig.manualDisconnect) toast('Scorta NON inviata a Shopify: gestionale non connesso','danger');
-        return;
-      }
-    }
-    const { data } = await sb.from('products').select('*').eq('id', productId).limit(1);
-    const p = data && data[0];
-    if (!p) return;
-    if (!p.shopify_variant_id) {
-      toast('Scorta non inviata: "' + p.name + '" non è collegato a Shopify','warning');
-      return;
-    }
-    const locationId = await getShopifyLocationId();
-    if (!locationId) { toast('Scorta NON inviata a Shopify: magazzino non trovato','danger'); return; }
-    const ok = await pushStockOne(p, locationId);
-    if (!ok) toast('Scorta NON inviata a Shopify per "' + p.name + '"','danger');
+    const r = await shSendStockNow(productId);
+    if (r.ok) { shQueueRemove(productId); return; }
+    if (r.fatal) { shQueueRemove(productId); toast('Scorta non inviata: ' + r.reason, 'warning'); return; }
+    toast('Scorta non ancora su Shopify (' + r.reason + '): riprovo da solo', 'warning');
   } catch (e) {
     console.log('autoPushStock:', e.message);
-    toast('Scorta NON inviata a Shopify: ' + e.message,'danger');
+    toast('Scorta non ancora su Shopify: riprovo da solo', 'warning');
   }
+}
+
+// Svuota la coda: gli arretrati vengono rimandati finche' non passano.
+let _shDraining = false, _shDrainStarted = false;
+async function drainStockQueue(silent) {
+  if (_shDraining) return;
+  const q = shQueueRead();
+  if (!q.length) return;
+  if (!shopifyConfig || shopifyConfig.manualDisconnect) return;
+  if (!shopifyConfig.connected) { const ok = await ensureShopifyConnection(); if (!ok) return; }
+  _shDraining = true;
+  let sent = 0;
+  try {
+    for (const it of q) {
+      let fatal = false, ok = false;
+      try {
+        const r = await shSendStockNow(it.id);
+        ok = r.ok; fatal = !!r.fatal;
+      } catch (_) {}
+      if (ok) { shQueueRemove(it.id); sent++; }
+      else if (fatal) { shQueueRemove(it.id); }
+      else {
+        const cur = shQueueRead();
+        const j = cur.findIndex(x => String(x.id) === String(it.id));
+        if (j >= 0) {
+          cur[j].tries = (cur[j].tries || 0) + 1;
+          // Dopo troppi tentativi si smette, ma lo si dice: meglio un avviso
+          // che una voce che riprova in eterno senza che nessuno lo sappia.
+          if (cur[j].tries >= SH_QUEUE_MAX_TRIES) {
+            cur.splice(j, 1);
+            toast('Scorta non inviabile a Shopify dopo ' + SH_QUEUE_MAX_TRIES + ' tentativi (prodotto id ' + it.id + ')', 'danger');
+          }
+          shQueueWrite(cur);
+        }
+      }
+      await new Promise(r => setTimeout(r, 700)); // rispetta i limiti di Shopify
+    }
+  } finally { _shDraining = false; }
+  if (typeof updateShopifyStatus === 'function') { try { updateShopifyStatus(); } catch (_) {} }
+  if (sent && !silent) toast(sent + ' ' + (sent === 1 ? 'scorta arretrata inviata' : 'scorte arretrate inviate') + ' a Shopify');
+}
+
+function startStockQueueDrain() {
+  if (_shDrainStarted) return;
+  _shDrainStarted = true;
+  setTimeout(() => drainStockQueue(), 12000);          // poco dopo l'avvio
+  setInterval(() => drainStockQueue(), 2 * 60 * 1000); // poi ogni 2 minuti
+  window.addEventListener('online', () => drainStockQueue()); // e al ritorno della rete
 }
 
 // Tag "gestiti" dal gestionale per le collezioni smart Shopify (Genere + Famiglia).
