@@ -1137,6 +1137,7 @@ async function initApp(user) {
     checkResetRequests();
     setInterval(updatePresenzaClock, 1000);
     updatePresenzaClock();
+    ensureShopifyConnection();   // verifica da sola il collegamento (non dipende dal pulsante)
     startShopifyOrderAutoSync(); // controllo automatico ordini Shopify → scorte
     console.log('initApp complete');
   } catch(e) {
@@ -2867,6 +2868,7 @@ async function testShopifyConn() {
     if (!data || !data.shop) throw new Error('Risposta inattesa da Shopify');
     shopifyConfig.connected = true;
     shopifyConfig.shopName = data.shop.name;
+    shopifyConfig.manualDisconnect = false;
     localStorage.setItem('saha_shopify', JSON.stringify(shopifyConfig));
     res.innerHTML = '<span style="color:var(--success);">✅ Connesso a: <b>' + data.shop.name + '</b></span>';
     updateShopifyStatus();
@@ -2884,10 +2886,39 @@ async function testShopifyConn() {
 function disconnectShopify() {
   shopifyConfig.connected = false;
   shopifyConfig.shopName = '';
+  shopifyConfig.manualDisconnect = true; // scelta esplicita: non riconnettere da solo
   localStorage.setItem('saha_shopify', JSON.stringify(shopifyConfig));
   updateShopifyStatus();
   document.getElementById('sh-conn-result').innerHTML = '';
   toast('Shopify disconnesso','warning');
+}
+
+// Lo stato "connesso" viveva SOLO in localStorage e veniva impostato a mano col
+// pulsante "Testa connessione". Su un altro PC, un altro browser o dopo una pulizia
+// dei dati del sito risultava scollegato, e allora TUTTI gli invii di scorta
+// uscivano in silenzio: il gestionale continuava a funzionare ma Shopify restava
+// indietro senza che nessuno se ne accorgesse. Ora la connessione se la verifica
+// l'app da sola all'avvio (e prima di un invio, se serve).
+let _shEnsureAt = 0;
+async function ensureShopifyConnection() {
+  if (shopifyConfig && shopifyConfig.connected) return true;
+  if (shopifyConfig && shopifyConfig.manualDisconnect) return false;
+  const now = Date.now();
+  if (now - _shEnsureAt < 60000) return false; // non martellare il proxy
+  _shEnsureAt = now;
+  try {
+    const data = await shopifyApi('shop.json');
+    if (!data || !data.shop) return false;
+    shopifyConfig.connected = true;
+    shopifyConfig.shopName = data.shop.name;
+    localStorage.setItem('saha_shopify', JSON.stringify(shopifyConfig));
+    if (typeof updateShopifyStatus === 'function') updateShopifyStatus();
+    console.log('Shopify: connessione ristabilita in automatico (' + data.shop.name + ')');
+    return true;
+  } catch (e) {
+    console.log('ensureShopifyConnection:', e.message);
+    return false;
+  }
 }
 
 async function shopifyImportProducts() {
@@ -3094,13 +3125,30 @@ async function pushStockOne(p, locationId) {
 // quantità aggiornata appena scritta sul DB.
 async function autoPushStock(productId) {
   try {
-    if (!productId || typeof shopifyConfig === 'undefined' || !shopifyConfig || !shopifyConfig.connected) return;
+    if (!productId || typeof shopifyConfig === 'undefined' || !shopifyConfig) return;
+    if (!shopifyConfig.connected) {
+      const ok = await ensureShopifyConnection();
+      // Se è stato scollegato apposta non è un errore: si tace.
+      if (!ok) {
+        if (!shopifyConfig.manualDisconnect) toast('Scorta NON inviata a Shopify: gestionale non connesso','danger');
+        return;
+      }
+    }
     const { data } = await sb.from('products').select('*').eq('id', productId).limit(1);
     const p = data && data[0];
-    if (!p || !p.shopify_variant_id) return;
+    if (!p) return;
+    if (!p.shopify_variant_id) {
+      toast('Scorta non inviata: "' + p.name + '" non è collegato a Shopify','warning');
+      return;
+    }
     const locationId = await getShopifyLocationId();
-    if (locationId) await pushStockOne(p, locationId);
-  } catch (e) { console.log('autoPushStock:', e.message); }
+    if (!locationId) { toast('Scorta NON inviata a Shopify: magazzino non trovato','danger'); return; }
+    const ok = await pushStockOne(p, locationId);
+    if (!ok) toast('Scorta NON inviata a Shopify per "' + p.name + '"','danger');
+  } catch (e) {
+    console.log('autoPushStock:', e.message);
+    toast('Scorta NON inviata a Shopify: ' + e.message,'danger');
+  }
 }
 
 // Tag "gestiti" dal gestionale per le collezioni smart Shopify (Genere + Famiglia).
