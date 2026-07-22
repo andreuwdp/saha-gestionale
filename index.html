@@ -246,6 +246,11 @@ tr:hover td{background:var(--gold-glow);}
 }
 .form-g input:focus,.form-g select:focus,.form-g textarea:focus{border-color:var(--gold);background:#fff;}
 .form-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+.form-row-3{grid-template-columns:1fr 1fr 1fr;}
+.sh-colls{max-height:190px;overflow-y:auto;border:1px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--bg2,#fafafa);}
+.sh-colls label{display:flex;align-items:center;gap:7px;font-size:13px;text-transform:none;letter-spacing:0;color:var(--text1);margin:0 0 5px;cursor:pointer;}
+.sh-colls input[type=checkbox]{width:auto;margin:0;}
+.sh-colls .sh-colls-empty{font-size:12px;color:var(--text3);}
 @media(max-width:480px){.form-row{grid-template-columns:1fr;}}
 
 .modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:300;align-items:center;justify-content:center;padding:16px;}
@@ -601,6 +606,43 @@ tr:hover td{background:var(--gold-glow);}
         <div class="form-g"><label>Soglia allerta</label><input type="number" id="np-threshold" placeholder="3" min="0"></div>
       </div>
       <div class="form-g"><label>Note</label><textarea id="np-notes" rows="2" placeholder="Note interne..."></textarea></div>
+
+      <div style="border-top:1px solid var(--line);margin:14px 0 12px;padding-top:12px;">
+        <div style="font-size:12px;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:10px;">Scheda prodotto sul sito</div>
+        <div class="form-row">
+          <div class="form-g"><label>Genere</label><select id="np-genere">
+            <option value="">— non impostato —</option>
+            <option value="Uomo">Uomo</option>
+            <option value="Donna">Donna</option>
+            <option value="Unisex">Unisex</option>
+          </select></div>
+          <div class="form-g"><label>Famiglia olfattiva</label><select id="np-famiglia">
+            <option value="">— non impostata —</option>
+            <option value="Ambrati">Ambrati</option>
+            <option value="Legnosi">Legnosi</option>
+            <option value="Orientali">Orientali &amp; Oud</option>
+            <option value="Gourmand">Gourmand</option>
+            <option value="Floreali">Floreali</option>
+            <option value="Speziati">Speziati</option>
+            <option value="Agrumati">Agrumati &amp; Freschi</option>
+            <option value="Acquatici">Acquatici</option>
+          </select></div>
+        </div>
+        <div class="form-row form-row-3">
+          <div class="form-g"><label>Scia (1-5)</label><select id="np-scia"></select></div>
+          <div class="form-g"><label>Persistenza (1-5)</label><select id="np-persistenza"></select></div>
+          <div class="form-g"><label>Intensità (1-5)</label><select id="np-intensita"></select></div>
+        </div>
+        <div class="form-g"><label>Dove venderlo</label><select id="np-canale">
+          <option value="negozio">Solo in negozio (bozza sul sito)</option>
+          <option value="online">Anche sul sito (pubblicato)</option>
+        </select>
+        <div style="font-size:11px;color:var(--text3);margin-top:4px;">Metti "anche sul sito" solo quando il prodotto ha già la foto: senza immagine la scheda esce vuota.</div></div>
+        <div class="form-g"><label>Collezioni del sito</label>
+          <div id="np-colls" class="sh-colls"></div>
+        </div>
+      </div>
+
       <button class="btn btn-gold" style="width:100%;" onclick="saveNewProduct()"><i class="ti ti-device-floppy"></i> Salva prodotto</button>
     </div>
   </div>
@@ -955,6 +997,19 @@ tr:hover td{background:var(--gold-glow);}
       <option value="Acquatici">Acquatici</option>
     </select></div>
   </div>
+  <div class="form-row form-row-3">
+    <div class="form-g"><label>Scia (1-5)</label><select id="mes-scia"></select></div>
+    <div class="form-g"><label>Persistenza (1-5)</label><select id="mes-persistenza"></select></div>
+    <div class="form-g"><label>Intensità (1-5)</label><select id="mes-intensita"></select></div>
+  </div>
+  <div class="form-g"><label>Dove venderlo</label><select id="mes-canale">
+    <option value="">— non deciso (non tocca il sito) —</option>
+    <option value="negozio">Solo in negozio (bozza sul sito)</option>
+    <option value="online">Anche sul sito (pubblicato)</option>
+  </select></div>
+  <div class="form-g"><label>Collezioni del sito</label>
+    <div id="mes-colls" class="sh-colls"></div>
+  </div>
   <div class="form-g"><label>Note</label><textarea id="mes-notes" rows="2"></textarea></div>
   <button class="btn btn-gold" style="width:100%;margin-top:4px;" id="mes-confirm" onclick="saveEditProduct()"><i class="ti ti-device-floppy"></i> Salva modifiche</button>
 </div></div>
@@ -1139,6 +1194,7 @@ async function initApp(user) {
     updatePresenzaClock();
     ensureShopifyConnection();   // verifica da sola il collegamento (non dipende dal pulsante)
     startStockQueueDrain();      // rimanda le scorte rimaste indietro (coda persistente)
+    initSchedaFields();          // menu 1-5 + elenco collezioni della pagina "Aggiungi prodotto"
     startShopifyOrderAutoSync(); // controllo automatico ordini Shopify → scorte
     console.log('initApp complete');
   } catch(e) {
@@ -1477,11 +1533,53 @@ async function saveNewProduct() {
     notes: document.getElementById('np-notes').value.trim()
   };
   if (!obj.name || !obj.barcode) { toast('Nome e barcode obbligatori','warning'); return; }
-  const { error } = await sb.from('products').insert(obj);
+  // Campi della scheda del sito: viaggiano verso Shopify appena il prodotto e'
+  // collegato (subito, se lo si esporta; altrimenti alla prima modifica).
+  const extra = readSchedaFields('np');
+  let { error } = await sb.from('products').insert(Object.assign({}, obj, extra));
+  if (error && isMissingColumnError(error)) {
+    const retry = await sb.from('products').insert(obj); error = retry.error;
+    if (!error) toast(SCHEDA_COLUMNS_HINT, 'warning');
+  }
   if (error) { toast('Errore: '+error.message,'danger'); return; }
   await logActivity('Aggiunto prodotto: '+obj.name, 'aggiungi');
   toast('Prodotto salvato!');
   ['np-name','np-brand','np-barcode','np-price','np-cost','np-qty','np-notes'].forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
+  resetSchedaFields('np');
+}
+
+// ── Campi "scheda prodotto" condivisi fra Aggiungi (np-) e Modifica (mes-) ──
+const SCHEDA_COLUMNS_HINT = 'Salvato, ma su Supabase mancano le colonne scia/persistenza/intensita/collezioni/canale: senza quelle la scheda del sito non si compila da sola.';
+function isMissingColumnError(err) {
+  return /column|schema cache|scia|persistenza|intensita|collezioni|canale|genere|famiglia/i.test((err && err.message) || '');
+}
+function readSchedaFields(pfx) {
+  const v = id => { const el = document.getElementById(pfx + '-' + id); return el ? el.value : ''; };
+  const n = id => { const x = parseInt(v(id), 10); return (x >= 1 && x <= 5) ? x : null; };
+  const o = {
+    genere: v('genere') || null,
+    famiglia: v('famiglia') || null,
+    scia: n('scia'),
+    persistenza: n('persistenza'),
+    intensita: n('intensita'),
+    canale: v('canale') || null
+  };
+  // Le collezioni si salvano solo se l'elenco era davvero caricato: altrimenti
+  // una casella non spuntata perche' mancava la lista verrebbe letta come
+  // "toglilo da tutte le collezioni".
+  if (shCollsLoaded(pfx + '-colls')) o.collezioni = shCollsRead(pfx + '-colls');
+  return o;
+}
+function resetSchedaFields(pfx) {
+  ['genere','famiglia','canale'].forEach(k => { const el = document.getElementById(pfx + '-' + k); if (el) el.value = (k === 'canale' ? 'negozio' : ''); });
+  SH_META_KEYS.forEach(k => fillRatingSelect(pfx + '-' + k, null));
+  shCollsRender(pfx + '-colls', '');
+}
+// Prepara i campi della pagina "Aggiungi prodotto" (elenco collezioni compreso).
+async function initSchedaFields() {
+  SH_META_KEYS.forEach(k => fillRatingSelect('np-' + k, null));
+  await shLoadCollections();
+  shCollsRender('np-colls', '');
 }
 
 async function saveProductModal() {
@@ -1520,6 +1618,14 @@ function openEditStock(id) {
   document.getElementById('mes-notes').value = p.notes || '';
   var gEl = document.getElementById('mes-genere'); if (gEl) gEl.value = p.genere || '';
   var fEl = document.getElementById('mes-famiglia'); if (fEl) fEl.value = p.famiglia || '';
+  SH_META_KEYS.forEach(function(k){ fillRatingSelect('mes-' + k, p[k]); });
+  var cEl = document.getElementById('mes-canale'); if (cEl) cEl.value = p.canale || '';
+  // Le caselle devono mostrare la REALTA' di Shopify, non solo cio' che il
+  // gestionale ricorda: sui prodotti creati prima di questo campo la colonna e'
+  // vuota, e partire da li' significherebbe sfilarli al primo salvataggio da
+  // tutte le collezioni in cui stanno gia'.
+  shCollsRender('mes-colls', p.collezioni || '');
+  shPrefillColls('mes-colls', p);
   openModal('modal-edit-stock');
 }
 
@@ -1537,17 +1643,17 @@ async function saveEditProduct() {
     qty: parseInt(document.getElementById('mes-qty').value) || 0,
     threshold: parseInt(document.getElementById('mes-threshold').value) || 3,
     notes: document.getElementById('mes-notes').value.trim(),
-    genere: (document.getElementById('mes-genere')||{}).value || null,
-    famiglia: (document.getElementById('mes-famiglia')||{}).value || null,
     updated_at: new Date().toISOString()
   };
+  Object.assign(updates, readSchedaFields('mes'));
   if (!updates.name) { toast('Il nome è obbligatorio','warning'); return; }
   let { error } = await sb.from('products').update(updates).eq('id', id);
-  // Se le colonne genere/famiglia non esistono ancora su Supabase, salva senza di esse.
-  if (error && /genere|famiglia|column/i.test(error.message||'')) {
-    const u2 = Object.assign({}, updates); delete u2.genere; delete u2.famiglia;
+  // Se le colonne della scheda non esistono ancora su Supabase, salva senza di esse.
+  if (error && isMissingColumnError(error)) {
+    const u2 = Object.assign({}, updates);
+    ['genere','famiglia','scia','persistenza','intensita','collezioni','canale'].forEach(k => delete u2[k]);
     const retry = await sb.from('products').update(u2).eq('id', id); error = retry.error;
-    if (!error) toast('Salvato, ma aggiungi le colonne "genere" e "famiglia" su Supabase per le collezioni Shopify','warning');
+    if (!error) toast(SCHEDA_COLUMNS_HINT,'warning');
   }
   if (error) { toast('Errore aggiornamento: '+error.message,'danger'); return; }
   autoPushStockAndPrice(id); // salvataggio prodotto: scorta E prezzo vanno online
@@ -3148,16 +3254,19 @@ function shQueueWrite(a) {
   try { localStorage.setItem(SH_QUEUE_KEY, JSON.stringify(a.slice(-500))); } catch (_) {}
 }
 // opts.price = true quando va inviato anche il PREZZO (non solo la scorta).
+// opts.meta  = true quando vanno inviati anche scia/persistenza/intensita,
+//              collezioni e stato pubblicato/bozza (salvataggio della scheda).
 function shQueueAdd(productId, opts) {
   if (!productId) return;
   const wantPrice = !!(opts && opts.price);
+  const wantMeta = !!(opts && opts.meta);
   const q = shQueueRead();
   const i = q.findIndex(x => String(x.id) === String(productId));
   // Una sola voce per prodotto: quantita' e prezzo vengono riletti dal DB al
   // momento dell'invio, quindi tenere solo la piu' recente e' sempre corretto.
-  // Il flag prezzo si somma: se una delle richieste lo voleva, resta.
-  if (i >= 0) { q[i].ts = Date.now(); if (wantPrice) q[i].price = true; }
-  else q.push({ id: productId, ts: Date.now(), tries: 0, price: wantPrice });
+  // I flag si sommano: se una delle richieste li voleva, restano.
+  if (i >= 0) { q[i].ts = Date.now(); if (wantPrice) q[i].price = true; if (wantMeta) q[i].meta = true; }
+  else q.push({ id: productId, ts: Date.now(), tries: 0, price: wantPrice, meta: wantMeta });
   shQueueWrite(q);
 }
 function shQueueRemove(productId) {
@@ -3167,7 +3276,7 @@ function shQueueRemove(productId) {
 // Invia ORA su Shopify la scorta di un prodotto (e il prezzo, se richiesto).
 // { ok } oppure { ok:false, reason, fatal }.
 // fatal = riprovare non serve (prodotto non collegato): si toglie dalla coda.
-async function shSendStockNow(productId, wantPrice) {
+async function shSendStockNow(productId, wantPrice, wantMeta) {
   if (!shopifyConfig.connected) {
     const ok = await ensureShopifyConnection();
     if (!ok) return { ok: false, reason: 'gestionale non connesso a Shopify' };
@@ -3190,6 +3299,13 @@ async function shSendStockNow(productId, wantPrice) {
       });
     }
   }
+  // Scheda prodotto (valori 1-5, collezioni, pubblicato/bozza): sta nella
+  // stessa voce di coda della scorta cosi' un solo giro chiude tutto e, se la
+  // pagina cambia a meta', riparte da solo insieme al resto.
+  if (wantMeta) {
+    const rm = await autoPushProductMeta(productId);
+    if (rm && rm.ok === false && !rm.fatal) return { ok: false, reason: rm.reason };
+  }
   return { ok: true, name: p.name };
 }
 
@@ -3197,10 +3313,11 @@ async function autoPushStock(productId, opts) {
   if (!productId || typeof shopifyConfig === 'undefined' || !shopifyConfig) return;
   if (shopifyConfig.manualDisconnect) return; // scollegato apposta: non e' un errore
   const wantPrice = !!(opts && opts.price);
-  const cosa = wantPrice ? 'Scorta e prezzo' : 'Scorta';
-  shQueueAdd(productId, { price: wantPrice }); // prima in coda: se l'invio muore, resta il promemoria
+  const wantMeta = !!(opts && opts.meta);
+  const cosa = wantMeta ? 'Scheda prodotto' : (wantPrice ? 'Scorta e prezzo' : 'Scorta');
+  shQueueAdd(productId, { price: wantPrice, meta: wantMeta }); // prima in coda: se l'invio muore, resta il promemoria
   try {
-    const r = await shSendStockNow(productId, wantPrice);
+    const r = await shSendStockNow(productId, wantPrice, wantMeta);
     if (r.ok) { shQueueRemove(productId); return; }
     if (r.fatal) { shQueueRemove(productId); toast(cosa + ' non inviata: ' + r.reason, 'warning'); return; }
     toast(cosa + ' non ancora su Shopify (' + r.reason + '): riprovo da solo', 'warning');
@@ -3210,9 +3327,10 @@ async function autoPushStock(productId, opts) {
   }
 }
 
-// Salvataggio prodotto: invia scorta E prezzo. Usata da saveEditProduct.
+// Salvataggio prodotto: invia scorta, prezzo E scheda (valori 1-5, collezioni,
+// pubblicato/bozza). Usata da saveEditProduct e dopo la creazione di un prodotto.
 async function autoPushStockAndPrice(productId) {
-  return autoPushStock(productId, { price: true });
+  return autoPushStock(productId, { price: true, meta: true });
 }
 
 // Svuota la coda: gli arretrati vengono rimandati finche' non passano.
@@ -3229,7 +3347,7 @@ async function drainStockQueue(silent) {
     for (const it of q) {
       let fatal = false, ok = false;
       try {
-        const r = await shSendStockNow(it.id, !!it.price);
+        const r = await shSendStockNow(it.id, !!it.price, !!it.meta);
         ok = r.ok; fatal = !!r.fatal;
       } catch (_) {}
       if (ok) { shQueueRemove(it.id); sent++; }
@@ -3261,6 +3379,185 @@ function startStockQueueDrain() {
   setTimeout(() => drainStockQueue(), 12000);          // poco dopo l'avvio
   setInterval(() => drainStockQueue(), 2 * 60 * 1000); // poi ogni 2 minuti
   window.addEventListener('online', () => drainStockQueue()); // e al ritorno della rete
+}
+
+// ══════════════════════════════════════════════════════════
+// SCHEDA PRODOTTO: scia/persistenza/intensita, collezioni, canale di vendita
+// ══════════════════════════════════════════════════════════
+// Questi campi si compilano alla CREAZIONE del prodotto e viaggiano da soli
+// verso Shopify: i tre valori 1-5 diventano i metafield saha.scia/.persistenza/
+// .intensita che il tema disegna come barrette; le collezioni diventano
+// "collects"; il canale decide se il prodotto e' pubblicato (active) o resta
+// bozza. Cosi' la scheda del sito nasce gia' pronta invece di essere ricompilata
+// a mano prodotto per prodotto nell'admin Shopify.
+
+// Solo le collezioni MANUALI sono scegliibili: quelle SMART (Uomo/Donna/Unisex e
+// le 8 famiglie olfattive) si riempiono da sole in base ai tag che autoPushTags
+// gia' invia, quindi metterle qui creerebbe due comandi per la stessa cosa.
+const SH_COLLS_KEY = 'saha_shopify_collections';
+const SH_COLLS_TTL = 24 * 60 * 60 * 1000;
+let _shColls = null;
+
+function shCollsCached() {
+  if (_shColls) return _shColls;
+  try {
+    const c = JSON.parse(localStorage.getItem(SH_COLLS_KEY) || 'null');
+    if (c && Array.isArray(c.list)) { _shColls = c; return c; }
+  } catch (_) {}
+  return null;
+}
+
+// Scarica l'elenco delle collezioni manuali. force=true ignora la cache.
+async function shLoadCollections(force) {
+  const c = shCollsCached();
+  if (!force && c && (Date.now() - (c.ts || 0)) < SH_COLLS_TTL) return c.list;
+  if (typeof shopifyConfig === 'undefined' || !shopifyConfig || !shopifyConfig.connected) {
+    return c ? c.list : [];
+  }
+  try {
+    const r = await shopifyApi('custom_collections.json?limit=250&fields=id,title,handle');
+    const list = ((r && r.custom_collections) || [])
+      .map(x => ({ id: String(x.id), title: x.title, handle: x.handle }))
+      .sort((a, b) => a.title.localeCompare(b.title, 'it'));
+    if (list.length) { _shColls = { ts: Date.now(), list }; try { localStorage.setItem(SH_COLLS_KEY, JSON.stringify(_shColls)); } catch (_) {} }
+    return list;
+  } catch (e) {
+    console.log('shLoadCollections:', e.message);
+    return c ? c.list : [];
+  }
+}
+
+// Le collezioni si salvano per HANDLE, non per id: l'handle sopravvive se una
+// collezione viene ricreata (e' gia' successo con "in-tendenza").
+function shCollsRender(containerId, selectedCsv) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  const sel = new Set(String(selectedCsv || '').split(',').map(s => s.trim()).filter(Boolean));
+  const list = (shCollsCached() || {}).list || [];
+  if (!list.length) {
+    box.innerHTML = '<div class="sh-colls-empty">Elenco collezioni non ancora caricato (serve il collegamento a Shopify attivo).</div>';
+    return;
+  }
+  box.innerHTML = list.map(c =>
+    '<label><input type="checkbox" value="' + c.handle + '"' + (sel.has(c.handle) ? ' checked' : '') + '> ' +
+    c.title.replace(/</g, '&lt;') + '</label>'
+  ).join('');
+}
+function shCollsRead(containerId) {
+  const box = document.getElementById(containerId);
+  if (!box) return '';
+  return Array.from(box.querySelectorAll('input[type=checkbox]:checked')).map(i => i.value).join(',');
+}
+// Vuoto = "non deciso": non si sa se l'elenco era caricato quando si e' salvato,
+// quindi in quel caso non si tocca nulla su Shopify.
+function shCollsLoaded(containerId) {
+  const box = document.getElementById(containerId);
+  return !!(box && box.querySelector('input[type=checkbox]'));
+}
+
+// Spunta le caselle in base a dove il prodotto sta DAVVERO su Shopify.
+// Il valore salvato nel gestionale vince se c'e'; altrimenti si legge Shopify,
+// cosi' aprire e salvare un prodotto vecchio non lo toglie dalle sue collezioni.
+async function shPrefillColls(containerId, p) {
+  const list = await shLoadCollections();
+  const salvato = (p.collezioni !== null && p.collezioni !== undefined);
+  if (salvato || !list.length) { shCollsRender(containerId, p.collezioni || ''); return; }
+  let handles = '';
+  try {
+    if (p.shopify_product_id) {
+      const r = await shopifyApi('collects.json?limit=250&product_id=' + p.shopify_product_id);
+      const dentro = new Set(((r && r.collects) || []).map(c => String(c.collection_id)));
+      handles = list.filter(c => dentro.has(c.id)).map(c => c.handle).join(',');
+    }
+  } catch (e) { console.log('shPrefillColls:', e.message); }
+  // Il modale potrebbe essere gia' stato chiuso e riaperto su un altro prodotto.
+  const idNow = document.getElementById('mes-id');
+  if (idNow && String(idNow.value) !== String(p.id)) return;
+  shCollsRender(containerId, handles);
+}
+
+function fillRatingSelect(id, current) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const etichette = { 1: '1 · molto lieve', 2: '2 · lieve', 3: '3 · media', 4: '4 · alta', 5: '5 · molto alta' };
+  let html = '<option value="">— non impostata —</option>';
+  for (let n = 1; n <= 5; n++) html += '<option value="' + n + '">' + etichette[n] + '</option>';
+  el.innerHTML = html;
+  el.value = current ? String(current) : '';
+}
+
+const SH_META_KEYS = ['scia', 'persistenza', 'intensita'];
+
+// Invia a Shopify tutto cio' che riguarda la SCHEDA del prodotto: i tre valori
+// 1-5 come metafield, le collezioni manuali e lo stato pubblicato/bozza.
+// Best-effort come autoPushTags: non blocca il salvataggio.
+async function autoPushProductMeta(productId) {
+  if (!productId || typeof shopifyConfig === 'undefined' || !shopifyConfig) return { ok: false, reason: 'non configurato' };
+  if (shopifyConfig.manualDisconnect) return { ok: false, reason: 'scollegato apposta', fatal: true };
+  if (!shopifyConfig.connected) {
+    const on = await ensureShopifyConnection();
+    if (!on) return { ok: false, reason: 'gestionale non connesso a Shopify' };
+  }
+  const { data } = await sb.from('products').select('*').eq('id', productId).limit(1);
+  const p = data && data[0];
+  if (!p) return { ok: false, reason: 'prodotto non trovato', fatal: true };
+  if (!p.shopify_variant_id) return { ok: false, reason: '"' + p.name + '" non è ancora su Shopify', fatal: true };
+
+  let pid = p.shopify_product_id;
+  if (!pid || String(pid).trim() === '') {
+    const vd = await shopifyApi('variants/' + p.shopify_variant_id + '.json');
+    pid = vd && vd.variant && vd.variant.product_id;
+    if (pid) { try { await sb.from('products').update({ shopify_product_id: String(pid) }).eq('id', p.id); } catch (_) {} }
+  }
+  if (!pid) return { ok: false, reason: 'variante senza prodotto Shopify' };
+
+  // 1) metafield scia/persistenza/intensita (una sola mutation per tutti e tre)
+  const mf = SH_META_KEYS
+    .filter(k => Number(p[k]) >= 1 && Number(p[k]) <= 5)
+    .map(k => '{ownerId:"gid://shopify/Product/' + pid + '",namespace:"saha",key:"' + k + '",type:"number_integer",value:"' + Number(p[k]) + '"}');
+  if (mf.length) {
+    const r = await shopifyApi('graphql.json', 'POST', {
+      query: 'mutation{metafieldsSet(metafields:[' + mf.join(',') + ']){userErrors{field message}}}'
+    });
+    const errs = r && r.data && r.data.metafieldsSet && r.data.metafieldsSet.userErrors;
+    if (errs && errs.length) throw new Error('metafield: ' + errs[0].message);
+  }
+
+  // 2) collezioni manuali: aggiunge quelle spuntate, toglie quelle tolte.
+  // Si limita alle collezioni che il gestionale conosce, cosi' non rimuove mai
+  // un prodotto da una collezione creata a mano su Shopify.
+  if (p.collezioni !== null && p.collezioni !== undefined) {
+    const note = await shLoadCollections();
+    if (note.length) {
+      const voluti = new Set(String(p.collezioni || '').split(',').map(s => s.trim()).filter(Boolean));
+      const byHandle = {}; note.forEach(c => { byHandle[c.handle] = c.id; });
+      const gestite = new Set(note.map(c => c.id));
+      const cur = await shopifyApi('collects.json?limit=250&product_id=' + pid);
+      const attuali = {};
+      ((cur && cur.collects) || []).forEach(c => { attuali[String(c.collection_id)] = c.id; });
+      for (const h of voluti) {
+        const cid = byHandle[h];
+        if (cid && !attuali[cid]) await shopifyApi('collects.json', 'POST', { collect: { product_id: Number(pid), collection_id: Number(cid) } });
+      }
+      for (const cid in attuali) {
+        if (!gestite.has(cid)) continue;                    // collezione non gestita qui: si lascia stare
+        const h = (note.find(c => c.id === cid) || {}).handle;
+        if (h && !voluti.has(h)) await shopifyApi('collects/' + attuali[cid] + '.json', 'DELETE');
+      }
+    }
+  }
+
+  // 3) pubblicato o bozza. Solo se il canale e' stato scelto davvero: sui
+  // prodotti vecchi il campo e' vuoto e lo stato su Shopify non va toccato.
+  if (p.canale === 'online' || p.canale === 'negozio') {
+    const atteso = p.canale === 'online' ? 'active' : 'draft';
+    const prod = await shopifyApi('products/' + pid + '.json?fields=id,status');
+    const ora = prod && prod.product && prod.product.status;
+    if (ora && ora !== atteso) {
+      await shopifyApi('products/' + pid + '.json', 'PUT', { product: { id: Number(pid), status: atteso } });
+    }
+  }
+  return { ok: true, name: p.name };
 }
 
 // Tag "gestiti" dal gestionale per le collezioni smart Shopify (Genere + Famiglia).
@@ -3486,10 +3783,12 @@ async function shopifyCreateProduct(p, locationId) {
   const realBc = p.barcode && !String(p.barcode).startsWith('SH-') ? String(p.barcode) : undefined;
   const variant = { price: String(p.price || 0), inventory_management: 'shopify' };
   if (realBc) variant.barcode = realBc;
-  // status 'draft': creati come BOZZA, NON visibili ai clienti finché non aggiungi
-  // foto/descrizioni e li pubblichi a mano da Shopify (sono privi di immagini).
+  // Di regola si creano come BOZZA: non hanno foto ne' descrizione, quindi la
+  // scheda uscirebbe vuota. Si pubblicano subito solo se nel gestionale e' stato
+  // scelto "anche sul sito" (canale = online).
+  const stato = p.canale === 'online' ? 'active' : 'draft';
   const res = await shopifyApi('products.json', 'POST', { product: {
-    title: p.name, vendor: p.brand || '', product_type: p.cat || '', status: 'draft',
+    title: p.name, vendor: p.brand || '', product_type: p.cat || '', status: stato,
     variants: [variant]
   }});
   const prod = res && res.product;
@@ -3505,6 +3804,11 @@ async function shopifyCreateProduct(p, locationId) {
   if (v.inventory_item_id) upd.shopify_inventory_item_id = String(v.inventory_item_id);
   try { await sb.from('products').update(upd).eq('id', p.id); }
   catch (_) { delete upd.shopify_inventory_item_id; await sb.from('products').update(upd).eq('id', p.id); }
+  // Ora che il prodotto ESISTE su Shopify si versa la scheda compilata nel
+  // gestionale: valori 1-5, collezioni e tag genere/famiglia. E' il momento in
+  // cui "si sincronizza nel sito" e deve trovare tutto gia' pronto.
+  try { await autoPushProductMeta(p.id); } catch (e) { console.log('meta post-creazione:', e.message); }
+  try { await autoPushTags(p.id); } catch (_) {}
   return prod;
 }
 
