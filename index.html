@@ -1550,7 +1550,7 @@ async function saveEditProduct() {
     if (!error) toast('Salvato, ma aggiungi le colonne "genere" e "famiglia" su Supabase per le collezioni Shopify','warning');
   }
   if (error) { toast('Errore aggiornamento: '+error.message,'danger'); return; }
-  autoPushStock(id); // se collegato a Shopify, aggiorna subito la scorta online
+  autoPushStockAndPrice(id); // salvataggio prodotto: scorta E prezzo vanno online
   autoPushTags(id);  // se collegato, invia genere/famiglia come tag → collezioni smart
   // Log changes
   var changes = [];
@@ -2854,7 +2854,7 @@ function updateShopifyStatus() {
   const inCoda = (typeof shQueueRead === 'function') ? shQueueRead().length : 0;
   if (inCoda) {
     badge.className = 'badge badge-warn';
-    badge.textContent += ' · ' + inCoda + ' ' + (inCoda === 1 ? 'scorta da inviare' : 'scorte da inviare');
+    badge.textContent += ' · ' + inCoda + ' ' + (inCoda === 1 ? 'prodotto da inviare' : 'prodotti da inviare');
   }
   document.getElementById('sh-import-btn').disabled = !connected;
   document.getElementById('sh-send-btn').disabled = !connected;
@@ -3147,23 +3147,27 @@ function shQueueRead() {
 function shQueueWrite(a) {
   try { localStorage.setItem(SH_QUEUE_KEY, JSON.stringify(a.slice(-500))); } catch (_) {}
 }
-function shQueueAdd(productId) {
+// opts.price = true quando va inviato anche il PREZZO (non solo la scorta).
+function shQueueAdd(productId, opts) {
   if (!productId) return;
+  const wantPrice = !!(opts && opts.price);
   const q = shQueueRead();
   const i = q.findIndex(x => String(x.id) === String(productId));
-  // Una sola voce per prodotto: la quantita' viene riletta dal DB al momento
-  // dell'invio, quindi tenere solo la piu' recente e' sempre corretto.
-  if (i >= 0) q[i].ts = Date.now();
-  else q.push({ id: productId, ts: Date.now(), tries: 0 });
+  // Una sola voce per prodotto: quantita' e prezzo vengono riletti dal DB al
+  // momento dell'invio, quindi tenere solo la piu' recente e' sempre corretto.
+  // Il flag prezzo si somma: se una delle richieste lo voleva, resta.
+  if (i >= 0) { q[i].ts = Date.now(); if (wantPrice) q[i].price = true; }
+  else q.push({ id: productId, ts: Date.now(), tries: 0, price: wantPrice });
   shQueueWrite(q);
 }
 function shQueueRemove(productId) {
   shQueueWrite(shQueueRead().filter(x => String(x.id) !== String(productId)));
 }
 
-// Invia ORA la scorta di un prodotto. { ok } oppure { ok:false, reason, fatal }.
+// Invia ORA su Shopify la scorta di un prodotto (e il prezzo, se richiesto).
+// { ok } oppure { ok:false, reason, fatal }.
 // fatal = riprovare non serve (prodotto non collegato): si toglie dalla coda.
-async function shSendStockNow(productId) {
+async function shSendStockNow(productId, wantPrice) {
   if (!shopifyConfig.connected) {
     const ok = await ensureShopifyConnection();
     if (!ok) return { ok: false, reason: 'gestionale non connesso a Shopify' };
@@ -3175,22 +3179,40 @@ async function shSendStockNow(productId) {
   const loc = await getShopifyLocationId();
   if (!loc) return { ok: false, reason: 'magazzino Shopify non trovato' };
   const done = await pushStockOne(p, loc);
-  return done ? { ok: true, name: p.name } : { ok: false, reason: 'invio rifiutato da Shopify' };
+  if (!done) return { ok: false, reason: 'invio rifiutato da Shopify' };
+  // Il PREZZO viaggia solo quando serve (salvataggio prodotto), non a ogni
+  // vendita: e' una chiamata in piu' e cambierebbe nulla.
+  if (wantPrice) {
+    const prezzo = Number(p.price);
+    if (prezzo > 0) {
+      await shopifyApi('variants/' + p.shopify_variant_id + '.json', 'PUT', {
+        variant: { id: Number(p.shopify_variant_id), price: prezzo.toFixed(2) }
+      });
+    }
+  }
+  return { ok: true, name: p.name };
 }
 
-async function autoPushStock(productId) {
+async function autoPushStock(productId, opts) {
   if (!productId || typeof shopifyConfig === 'undefined' || !shopifyConfig) return;
   if (shopifyConfig.manualDisconnect) return; // scollegato apposta: non e' un errore
-  shQueueAdd(productId); // prima in coda: se questo invio muore, resta il promemoria
+  const wantPrice = !!(opts && opts.price);
+  const cosa = wantPrice ? 'Scorta e prezzo' : 'Scorta';
+  shQueueAdd(productId, { price: wantPrice }); // prima in coda: se l'invio muore, resta il promemoria
   try {
-    const r = await shSendStockNow(productId);
+    const r = await shSendStockNow(productId, wantPrice);
     if (r.ok) { shQueueRemove(productId); return; }
-    if (r.fatal) { shQueueRemove(productId); toast('Scorta non inviata: ' + r.reason, 'warning'); return; }
-    toast('Scorta non ancora su Shopify (' + r.reason + '): riprovo da solo', 'warning');
+    if (r.fatal) { shQueueRemove(productId); toast(cosa + ' non inviata: ' + r.reason, 'warning'); return; }
+    toast(cosa + ' non ancora su Shopify (' + r.reason + '): riprovo da solo', 'warning');
   } catch (e) {
     console.log('autoPushStock:', e.message);
-    toast('Scorta non ancora su Shopify: riprovo da solo', 'warning');
+    toast(cosa + ' non ancora su Shopify: riprovo da solo', 'warning');
   }
+}
+
+// Salvataggio prodotto: invia scorta E prezzo. Usata da saveEditProduct.
+async function autoPushStockAndPrice(productId) {
+  return autoPushStock(productId, { price: true });
 }
 
 // Svuota la coda: gli arretrati vengono rimandati finche' non passano.
@@ -3207,7 +3229,7 @@ async function drainStockQueue(silent) {
     for (const it of q) {
       let fatal = false, ok = false;
       try {
-        const r = await shSendStockNow(it.id);
+        const r = await shSendStockNow(it.id, !!it.price);
         ok = r.ok; fatal = !!r.fatal;
       } catch (_) {}
       if (ok) { shQueueRemove(it.id); sent++; }
