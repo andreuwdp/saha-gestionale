@@ -251,6 +251,9 @@ tr:hover td{background:var(--gold-glow);}
 .sh-colls label{display:flex;align-items:center;gap:7px;font-size:13px;text-transform:none;letter-spacing:0;color:var(--text1);margin:0 0 5px;cursor:pointer;}
 .sh-colls input[type=checkbox]{width:auto;margin:0;}
 .sh-colls .sh-colls-empty{font-size:12px;color:var(--text3);}
+.icon-btn{background:transparent;border:1px solid var(--line);color:var(--text2);width:30px;height:30px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;transition:all .15s;}
+.icon-btn:hover{background:rgba(0,0,0,.04);}
+.icon-btn.danger:hover{background:#fdecea;border-color:#e05b4b;color:#c0392b;}
 @media(max-width:480px){.form-row{grid-template-columns:1fr;}}
 
 .modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:300;align-items:center;justify-content:center;padding:16px;}
@@ -657,7 +660,7 @@ tr:hover td{background:var(--gold-glow);}
     <div class="kpi success" id="st-profit-card"><div class="kpi-label">Guadagno</div><div class="kpi-val" id="st-profit">—</div><div class="kpi-sub" id="st-margin">incassato − costo</div></div>
     <div class="kpi"><div class="kpi-label">N° vendite</div><div class="kpi-val" id="st-count">—</div><div class="kpi-sub" id="st-pieces">transazioni</div></div>
   </div>
-  <div class="tbl-wrap"><table><thead><tr><th>Data</th><th>Prodotto</th><th>Qty</th><th>Canale</th><th>Pagamento</th><th>Operatore</th><th>Totale</th></tr></thead><tbody id="storico-tbody"><tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">Caricamento...</td></tr></tbody></table></div>
+  <div class="tbl-wrap"><table><thead><tr><th>Data</th><th>Prodotto</th><th>Qty</th><th>Canale</th><th>Pagamento</th><th>Operatore</th><th>Totale</th><th></th></tr></thead><tbody id="storico-tbody"><tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">Caricamento...</td></tr></tbody></table></div>
 </section>
 
 <!-- ══ PAGE: EXPORT ══ -->
@@ -1860,7 +1863,7 @@ async function loadTodaySales() {
   const el = document.getElementById('today-sales');
   if (!data?.length) { el.innerHTML='<div style="color:var(--text3);font-size:12px;">Nessuna vendita '+(isDip?'tua ':'')+'ancora oggi.</div>'; return; }
   let tot=0;
-  el.innerHTML = data.map(s=>{
+  el.innerHTML = data.filter(s=>Number(s.qty)!==0).map(s=>{
     tot+=parseFloat(s.total);
     return `<div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid rgba(184,134,42,.08);">
       <div><div style="font-size:13px;font-weight:500;">${s.product_name}</div>
@@ -2154,6 +2157,7 @@ async function renderStoricoSummary(sales, isDip) {
   var revenue = 0, cost = 0, count = 0, pieces = 0;
   (sales || []).forEach(function(s){
     var q = Number(s.qty) || 0;
+    if (q === 0) return; // vendite annullate (ordini online azzerati): non contano
     revenue += Number(s.total) || 0;
     cost += (costMap[s.product_id] || 0) * q;
     pieces += q;
@@ -2210,16 +2214,98 @@ async function loadStorico() {
     renderStoricoSummary(allForSum.length ? allForSum : allSales, isDip);
   }
   const tb = document.getElementById('storico-tbody');
-  if (!allSales.length) { tb.innerHTML='<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">'+(isDip?'Nessuna vendita tua oggi.':'Nessuna vendita.')+'</td></tr>'; return; }
-  tb.innerHTML = allSales.map(s=>`<tr>
+  if (!allSales.length) { tb.innerHTML='<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">'+(isDip?'Nessuna vendita tua oggi.':'Nessuna vendita.')+'</td></tr>'; return; }
+  const puoEliminare = canDeleteSales();
+  tb.innerHTML = allSales.map(s=>{
+    const annullata = isSaleVoided(s);
+    const stile = annullata ? 'opacity:.5;text-decoration:line-through;' : '';
+    // Azione: X solo per capo/editor e solo su una vendita non già annullata.
+    let azione = '';
+    if (puoEliminare) {
+      azione = annullata
+        ? '<span style="font-size:11px;color:var(--text3);">annullato</span>'
+        : `<button class="icon-btn danger" title="Elimina questa vendita" onclick="deleteSale(${s.id})"><i class="ti ti-x"></i></button>`;
+    }
+    return `<tr style="${stile}">
     <td style="font-size:11px;color:var(--text2);">${new Date(s.created_at).toLocaleString('it-IT')}</td>
     <td><div class="pname">${s.product_name}</div><div class="pbrand">${s.brand||''}</div></td>
     <td>${s.qty}</td>
-    <td><span class="badge ${s.channel==='online'?'badge-info':'badge-gold'}">${s.channel}</span></td>
+    <td><span class="badge ${s.channel==='online'||s.channel==='shopify'?'badge-info':'badge-gold'}">${s.channel}</span></td>
     <td style="font-size:12px;color:var(--text2);">${s.payment_method||'—'}</td>
     <td style="font-size:12px;color:var(--text2);">${s.user_name||'—'}</td>
     <td style="font-weight:500;color:var(--gold);">€${s.total}</td>
-  </tr>`).join('');
+    <td style="text-align:right;white-space:nowrap;">${azione}</td>
+  </tr>`;}).join('');
+}
+
+// Solo capo ed editor possono eliminare le vendite (i dipendenti no).
+function canDeleteSales() {
+  const r = (typeof currentProfile !== 'undefined' && currentProfile) ? currentProfile.ruolo : null;
+  return r === 'capo' || r === 'editor';
+}
+// Una vendita "annullata" (ordine online che non si può cancellare del tutto)
+// resta in tabella azzerata: qty 0 la distingue da una vendita vera.
+function isSaleVoided(s) {
+  return Number(s.qty) === 0;
+}
+
+// Elimina una vendita e rimette a posto scorta e guadagno.
+// - vendita in NEGOZIO: la riga viene cancellata davvero;
+// - ordine ONLINE (ha shopify_order_id): non si può cancellare la riga, perché
+//   il sync ri-importerebbe l'ordine Shopify entro pochi minuti; la si azzera
+//   (annulla) così non conta più nel guadagno ma resta a bloccare la re-importazione.
+// In ogni caso la scorta venduta torna in magazzino e viene rimandata a Shopify.
+async function deleteSale(id) {
+  if (!canDeleteSales()) { toast('Solo il capo o un editor può eliminare le vendite','warning'); return; }
+  const s = (allSales || []).find(x => String(x.id) === String(id));
+  if (!s) { toast('Vendita non trovata (ricarica lo storico)','warning'); return; }
+  if (isSaleVoided(s)) { toast('Questa vendita è già annullata','warning'); return; }
+
+  const online = s.shopify_order_id && String(s.shopify_order_id).trim() !== '';
+  const etichetta = '€' + s.total + ' · ' + s.product_name + ' ×' + s.qty;
+  const msg = online
+    ? 'Annullare l\'ordine ONLINE "' + etichetta + '"?\n\nNon conterà più nel guadagno e la scorta tornerà in magazzino. La riga resta visibile (barrata) perché è un ordine Shopify: per toglierlo del tutto va annullato/rimborsato anche su Shopify.'
+    : 'Eliminare la vendita "' + etichetta + '"?\n\nLa scorta tornerà in magazzino e il guadagno verrà ricalcolato. L\'operazione non è reversibile.';
+  if (!confirm(msg)) return;
+
+  const origQty = Number(s.qty) || 0;
+  try {
+    if (online) {
+      // Azzeramento: total 0 e qty 0 → non pesa su incasso/guadagno; il nome
+      // marcato e la qty 0 la rendono riconoscibile; shopify_order_id CONSERVATO
+      // così shopifyProcessOrders continua a considerarla "già importata".
+      const nuovoNome = /^\(annullato\)/i.test(s.product_name || '') ? s.product_name : '(annullato) ' + (s.product_name || '');
+      const upd = await sb.from('sales').update({ total: 0, qty: 0, product_name: nuovoNome }).eq('id', id).select();
+      if (upd.error) { toast('Errore: ' + upd.error.message, 'danger'); return; }
+      if (!upd.data || !upd.data.length) { toast('Il database ha rifiutato la modifica: manca la policy su Supabase (esegui saha-elimina-vendite.sql)','danger'); return; }
+    } else {
+      const del = await sb.from('sales').delete().eq('id', id).select();
+      if (del.error) { toast('Errore: ' + del.error.message, 'danger'); return; }
+      // RLS che blocca in silenzio: nessun errore ma 0 righe toccate.
+      if (!del.data || !del.data.length) { toast('Il database ha rifiutato la cancellazione: manca la policy su Supabase (esegui saha-elimina-vendite.sql)','danger'); return; }
+    }
+
+    // Rimetti la scorta in magazzino (solo se la riga era collegata a un prodotto).
+    if (s.product_id) {
+      const { data: prowd } = await sb.from('products').select('qty,sold').eq('id', s.product_id).limit(1);
+      const prod = prowd && prowd[0];
+      if (prod) {
+        const nq = (Number(prod.qty) || 0) + origQty;
+        const ns = Math.max(0, (Number(prod.sold) || 0) - origQty);
+        await sb.from('products').update({ qty: nq, sold: ns, updated_at: new Date().toISOString() }).eq('id', s.product_id);
+        const ci = allProducts.findIndex(x => x.id === s.product_id);
+        if (ci >= 0) { allProducts[ci].qty = nq; allProducts[ci].sold = ns; }
+        autoPushStock(s.product_id); // rimanda la scorta corretta a Shopify
+      }
+    }
+
+    await logActivity((online ? 'Ordine online annullato' : 'Vendita eliminata') + ': ' + s.product_name + ' ×' + origQty + ' (€' + s.total + ')', 'vendita', 'sale_id:' + id + (online ? ',shopify_order:' + s.shopify_order_id : ''));
+    toast(online ? 'Ordine annullato: scorta ripristinata' : 'Vendita eliminata: scorta ripristinata');
+    if (online) toast('Ricorda di annullare/rimborsare l\'ordine anche su Shopify', 'warning');
+    loadStorico(); // ricarica: il riepilogo incasso/guadagno si ricalcola da solo
+  } catch (e) {
+    toast('Errore: ' + e.message, 'danger');
+  }
 }
 
 // ══════════════════════════════════════════════════════════
@@ -4003,8 +4089,12 @@ async function shopifyProcessOrders(silent) {
     // financial_status="paid", quindi va escluso esplicitamente via cancelled_at.
     if (o.cancelled_at) continue;
     // Già processato? (dedup per numero ordine → nessun doppio scarico)
-    const { data: existing } = await sb.from('sales').select('id').eq('shopify_order_id', String(o.id)).maybeSingle();
-    if (existing) continue;
+    // limit(1) invece di maybeSingle: un ordine con più righe ha più vendite
+    // con lo stesso shopify_order_id, e maybeSingle darebbe errore → l'ordine
+    // verrebbe re-importato. Basta che ESISTA almeno una riga (anche una vendita
+    // annullata a mano, che teniamo apposta) per considerarlo già importato.
+    const { data: existing } = await sb.from('sales').select('id').eq('shopify_order_id', String(o.id)).limit(1);
+    if (existing && existing.length) continue;
 
     for (const item of (o.line_items || [])) {
       // Trovo prima il prodotto: così salvo product_id nella vendita (serve al
