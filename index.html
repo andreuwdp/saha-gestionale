@@ -2217,16 +2217,10 @@ async function loadStorico() {
   if (!allSales.length) { tb.innerHTML='<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">'+(isDip?'Nessuna vendita tua oggi.':'Nessuna vendita.')+'</td></tr>'; return; }
   const puoEliminare = canDeleteSales();
   tb.innerHTML = allSales.map(s=>{
-    const annullata = isSaleVoided(s);
-    const stile = annullata ? 'opacity:.5;text-decoration:line-through;' : '';
-    // Azione: X solo per capo/editor e solo su una vendita non già annullata.
-    let azione = '';
-    if (puoEliminare) {
-      azione = annullata
-        ? '<span style="font-size:11px;color:var(--text3);">annullato</span>'
-        : `<button class="icon-btn danger" title="Elimina questa vendita" onclick="deleteSale(${s.id})"><i class="ti ti-x"></i></button>`;
-    }
-    return `<tr style="${stile}">
+    const azione = puoEliminare
+      ? `<button class="icon-btn danger" title="Elimina questa vendita" onclick="deleteSale(${s.id})"><i class="ti ti-x"></i></button>`
+      : '';
+    return `<tr>
     <td style="font-size:11px;color:var(--text2);">${new Date(s.created_at).toLocaleString('it-IT')}</td>
     <td><div class="pname">${s.product_name}</div><div class="pbrand">${s.brand||''}</div></td>
     <td>${s.qty}</td>
@@ -2243,47 +2237,38 @@ function canDeleteSales() {
   const r = (typeof currentProfile !== 'undefined' && currentProfile) ? currentProfile.ruolo : null;
   return r === 'capo' || r === 'editor';
 }
-// Una vendita "annullata" (ordine online che non si può cancellare del tutto)
-// resta in tabella azzerata: qty 0 la distingue da una vendita vera.
-function isSaleVoided(s) {
-  return Number(s.qty) === 0;
-}
 
-// Elimina una vendita e rimette a posto scorta e guadagno.
-// - vendita in NEGOZIO: la riga viene cancellata davvero;
-// - ordine ONLINE (ha shopify_order_id): non si può cancellare la riga, perché
-//   il sync ri-importerebbe l'ordine Shopify entro pochi minuti; la si azzera
-//   (annulla) così non conta più nel guadagno ma resta a bloccare la re-importazione.
-// In ogni caso la scorta venduta torna in magazzino e viene rimandata a Shopify.
+// Elimina una vendita dal GESTIONALE e rimette a posto scorta e guadagno.
+// La riga viene cancellata davvero, sia in negozio sia online. Per gli ordini
+// online (con shopify_order_id) NON si tocca Shopify: si registra il numero
+// d'ordine nella lista "ignora" così il sync non lo re-importa (vedi
+// shopifyProcessOrders). Il guadagno si ricalcola da solo (è somma delle vendite).
 async function deleteSale(id) {
   if (!canDeleteSales()) { toast('Solo il capo o un editor può eliminare le vendite','warning'); return; }
   const s = (allSales || []).find(x => String(x.id) === String(id));
   if (!s) { toast('Vendita non trovata (ricarica lo storico)','warning'); return; }
-  if (isSaleVoided(s)) { toast('Questa vendita è già annullata','warning'); return; }
 
   const online = s.shopify_order_id && String(s.shopify_order_id).trim() !== '';
   const etichetta = '€' + s.total + ' · ' + s.product_name + ' ×' + s.qty;
   const msg = online
-    ? 'Annullare l\'ordine ONLINE "' + etichetta + '"?\n\nNon conterà più nel guadagno e la scorta tornerà in magazzino. La riga resta visibile (barrata) perché è un ordine Shopify: per toglierlo del tutto va annullato/rimborsato anche su Shopify.'
+    ? 'Eliminare dal gestionale l\'ordine online "' + etichetta + '"?\n\nViene tolto SOLO dal gestionale: l\'ordine su Shopify NON viene toccato. La scorta venduta torna in magazzino e il sync non lo re-importerà.'
     : 'Eliminare la vendita "' + etichetta + '"?\n\nLa scorta tornerà in magazzino e il guadagno verrà ricalcolato. L\'operazione non è reversibile.';
   if (!confirm(msg)) return;
 
   const origQty = Number(s.qty) || 0;
   try {
+    // Ordine online: PRIMA lo segno da ignorare (così se anche tornasse a metà
+    // il sync lo salta), POI cancello la riga. Se il segnare fallisce, non
+    // cancello: eviterei solo di farlo ricomparire.
     if (online) {
-      // Azzeramento: total 0 e qty 0 → non pesa su incasso/guadagno; il nome
-      // marcato e la qty 0 la rendono riconoscibile; shopify_order_id CONSERVATO
-      // così shopifyProcessOrders continua a considerarla "già importata".
-      const nuovoNome = /^\(annullato\)/i.test(s.product_name || '') ? s.product_name : '(annullato) ' + (s.product_name || '');
-      const upd = await sb.from('sales').update({ total: 0, qty: 0, product_name: nuovoNome }).eq('id', id).select();
-      if (upd.error) { toast('Errore: ' + upd.error.message, 'danger'); return; }
-      if (!upd.data || !upd.data.length) { toast('Il database ha rifiutato la modifica: manca la policy su Supabase (esegui saha-elimina-vendite.sql)','danger'); return; }
-    } else {
-      const del = await sb.from('sales').delete().eq('id', id).select();
-      if (del.error) { toast('Errore: ' + del.error.message, 'danger'); return; }
-      // RLS che blocca in silenzio: nessun errore ma 0 righe toccate.
-      if (!del.data || !del.data.length) { toast('Il database ha rifiutato la cancellazione: manca la policy su Supabase (esegui saha-elimina-vendite.sql)','danger'); return; }
+      const ign = await sb.from('shopify_ignored_orders')
+        .upsert({ order_id: String(s.shopify_order_id) }, { onConflict: 'order_id', ignoreDuplicates: true });
+      if (ign.error) { toast('Il database ha rifiutato: manca la tabella/policy "ignora ordini" (esegui saha-elimina-vendite.sql). ' + ign.error.message, 'danger'); return; }
     }
+    const del = await sb.from('sales').delete().eq('id', id).select();
+    if (del.error) { toast('Errore: ' + del.error.message, 'danger'); return; }
+    // RLS che blocca in silenzio: nessun errore ma 0 righe toccate.
+    if (!del.data || !del.data.length) { toast('Il database ha rifiutato la cancellazione: manca la policy su Supabase (esegui saha-elimina-vendite.sql)','danger'); return; }
 
     // Rimetti la scorta in magazzino (solo se la riga era collegata a un prodotto).
     if (s.product_id) {
@@ -2299,9 +2284,8 @@ async function deleteSale(id) {
       }
     }
 
-    await logActivity((online ? 'Ordine online annullato' : 'Vendita eliminata') + ': ' + s.product_name + ' ×' + origQty + ' (€' + s.total + ')', 'vendita', 'sale_id:' + id + (online ? ',shopify_order:' + s.shopify_order_id : ''));
-    toast(online ? 'Ordine annullato: scorta ripristinata' : 'Vendita eliminata: scorta ripristinata');
-    if (online) toast('Ricorda di annullare/rimborsare l\'ordine anche su Shopify', 'warning');
+    await logActivity('Vendita eliminata: ' + s.product_name + ' ×' + origQty + ' (€' + s.total + ')' + (online ? ' [ordine Shopify ' + s.shopify_order_id + ' ignorato, Shopify non toccato]' : ''), 'vendita', 'sale_id:' + id);
+    toast('Vendita eliminata: scorta ripristinata');
     loadStorico(); // ricarica: il riepilogo incasso/guadagno si ricalcola da solo
   } catch (e) {
     toast('Errore: ' + e.message, 'danger');
@@ -4081,9 +4065,18 @@ async function shopifyProcessOrders(silent) {
   const byName = {};
   (allProds || []).forEach(p => { const k = normName(p.name); if (k) byName[k] = p; });
 
+  // Ordini che il capo ha eliminato dal gestionale: non vanno mai re-importati
+  // (la tabella potrebbe non esistere ancora → in quel caso lista vuota).
+  let ignored = new Set();
+  try {
+    const { data: ign } = await sb.from('shopify_ignored_orders').select('order_id');
+    ignored = new Set((ign || []).map(r => String(r.order_id)));
+  } catch (_) {}
+
   let processed = 0, decremented = 0, notFound = 0;
   for (const o of orders) {
     if (o.financial_status !== 'paid') continue;
+    if (ignored.has(String(o.id))) continue; // eliminato dal gestionale: non re-importare
     // Ordine ANNULLATO su Shopify: non scalare (e non reimportarlo se la riga
     // sales dedup viene rimossa). Un ordine annullato ma non rimborsato resta
     // financial_status="paid", quindi va escluso esplicitamente via cancelled_at.
