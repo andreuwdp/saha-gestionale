@@ -2252,7 +2252,7 @@ async function loadStorico() {
       : '';
     return `<tr>
     <td style="font-size:11px;color:var(--text2);">${new Date(s.created_at).toLocaleString('it-IT')}</td>
-    <td><div class="pname">${escHtml(s.product_name)}</div><div class="pbrand">${escHtml(s.brand||'')}</div></td>
+    <td><div class="pname">${escHtml(s.product_name)}</div><div class="pbrand">${escHtml(s.brand||'')}</div>${s.shopify_order_id?`<div style="font-size:10px;color:var(--text3);margin-top:2px;">Shopify ord. <code>${escHtml(s.shopify_order_id)}</code></div>`:''}</td>
     <td>${s.qty}</td>
     <td><span class="badge ${s.channel==='online'||s.channel==='shopify'?'badge-info':'badge-gold'}">${escHtml(s.channel)}</span></td>
     <td style="font-size:12px;color:var(--text2);">${escHtml(s.payment_method||'—')}</td>
@@ -4128,6 +4128,9 @@ async function shopifyProcessOrders(silent) {
     // sales dedup viene rimossa). Un ordine annullato ma non rimborsato resta
     // financial_status="paid", quindi va escluso esplicitamente via cancelled_at.
     if (o.cancelled_at) continue;
+    // Ordine di TEST (modalità test / Bogus Gateway): risulta financial_status="paid"
+    // ma con flag test=true. NON è una vendita reale → non importarlo e non scalare.
+    if (o.test === true) continue;
     // Già processato? (dedup per numero ordine → nessun doppio scarico)
     // limit(1) invece di maybeSingle: un ordine con più righe ha più vendite
     // con lo stesso shopify_order_id, e maybeSingle darebbe errore → l'ordine
