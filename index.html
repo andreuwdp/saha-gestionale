@@ -1844,6 +1844,7 @@ async function confirmSale() {
     setTimeout(()=>{ flr.style.opacity='0'; flr.style.pointerEvents='none'; },1800);
     if (navigator.vibrate) navigator.vibrate([100,50,100]);
     clearScan();
+    loadTodaySales(); // il regalo compare subito nella lista "Vendite di oggi" con l'etichetta 🎁 Regalo
     const ridx = allProducts.findIndex(x=>x.id===p.id);
     if (ridx>=0) allProducts[ridx].qty=newQty;
     if (newQty <= p.threshold) setTimeout(()=>toast(newQty===0?'🚨 Prodotto esaurito: '+p.name:'⚠️ Scorta bassa: '+p.name+' ('+newQty+' pz)','warning'),1500);
@@ -1886,17 +1887,39 @@ async function confirmSale() {
 async function loadTodaySales() {
   const today = new Date().toISOString().slice(0,10);
   const isDip = currentProfile?.ruolo === 'dipendente';
+  const isCapo = currentProfile?.ruolo === 'capo' || currentProfile?.ruolo === 'editor';
   var query = sb.from('sales').select('*').gte('created_at',today).order('created_at',{ascending:false});
   if (isDip) query = query.eq('user_id', currentUser.id);
   const { data } = await query;
+  // Vendite reali di oggi
+  let items = (data||[]).filter(s=>Number(s.qty)!==0).map(s=>({ kind:'sale', row:s, t:s.created_at }));
+  // Regali di oggi: mostrati SOLO a capo/editor (la sezione Regalo è capo-only,
+  // i dipendenti non fanno né vedono regali). Non contano come incasso.
+  if (isCapo) {
+    const { data: regali } = await sb.from('regali').select('*').eq('giorno', today);
+    (regali||[]).forEach(r => items.push({ kind:'regalo', row:r, t: r.created_at || (today+'T12:00:00') }));
+  }
   const el = document.getElementById('today-sales');
-  if (!data?.length) { el.innerHTML='<div style="color:var(--text3);font-size:12px;">Nessuna vendita '+(isDip?'tua ':'')+'ancora oggi.</div>'; return; }
+  if (!items.length) { el.innerHTML='<div style="color:var(--text3);font-size:12px;">Nessuna vendita '+(isDip?'tua ':'')+'ancora oggi.</div>'; return; }
+  // Ordine cronologico decrescente (vendite e regali insieme)
+  items.sort((a,b)=> new Date(b.t) - new Date(a.t));
   let tot=0;
-  el.innerHTML = data.filter(s=>Number(s.qty)!==0).map(s=>{
+  el.innerHTML = items.map(it=>{
+    const ora = it.t ? new Date(it.t).toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'}) : '—';
+    if (it.kind === 'regalo') {
+      const r = it.row;
+      const nomeReg = ((r.nome||'')+(r.cognome?' '+r.cognome:'')).trim();
+      return `<div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid rgba(184,134,42,.08);">
+        <div><div style="font-size:13px;font-weight:500;">${escHtml(r.product_name)}</div>
+        <div style="font-size:11px;color:var(--text2);">${ora} · <span class="badge badge-gold" style="padding:1px 7px;">🎁 Regalo</span>${nomeReg?' · '+escHtml(nomeReg):''} · ${escHtml(r.created_by_name||'—')}</div></div>
+        <div style="text-align:right;"><div style="color:var(--text3);font-weight:500;">Regalo</div><div style="font-size:11px;color:var(--text2);">x${r.quantita||1}</div></div>
+      </div>`;
+    }
+    const s = it.row;
     tot+=parseFloat(s.total);
     return `<div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid rgba(184,134,42,.08);">
       <div><div style="font-size:13px;font-weight:500;">${escHtml(s.product_name)}</div>
-      <div style="font-size:11px;color:var(--text2);">${new Date(s.created_at).toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'})} · ${escHtml(s.channel)}${s.payment_method?' · '+escHtml(s.payment_method):''} · ${escHtml(s.user_name||'—')}</div></div>
+      <div style="font-size:11px;color:var(--text2);">${ora} · ${escHtml(s.channel)}${s.payment_method?' · '+escHtml(s.payment_method):''} · ${escHtml(s.user_name||'—')}</div></div>
       <div style="text-align:right;"><div style="color:var(--gold);font-weight:500;">€${s.total}</div><div style="font-size:11px;color:var(--text2);">x${s.qty}</div></div>
     </div>`;
   }).join('') + `<div style="padding:10px 0;text-align:right;font-family:'Cormorant Garamond',serif;font-size:18px;color:var(--gold);">Totale: €${tot.toFixed(2)}</div>`;
