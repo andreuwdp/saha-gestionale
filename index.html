@@ -1257,6 +1257,10 @@ function setupRoleUI() {
   // Ordini: dipendente non vede pulsanti capo
   const ordBtns = document.getElementById('ordini-capo-btns');
   if (ordBtns) ordBtns.style.display = isCapo ? 'flex' : 'none';
+  // Vendita: il pagamento "Regalo" è riservato a capo/editor (i regali stanno
+  // nella sezione Regalo, capo-only). Il dipendente vede solo Contanti e POS.
+  const payRegalo = document.getElementById('pay-regalo');
+  if (payRegalo) payRegalo.style.display = isCapo ? '' : 'none';
 }
 
 function updateTopbarUser() {
@@ -1804,7 +1808,10 @@ function chQty(d) {
 
 async function confirmSale() {
   if (!scannedProduct) { toast('Scansiona prima un prodotto','warning'); return; }
-  if (!salePayment) { toast('Seleziona il metodo (Contanti, POS o Regalo)','warning'); return; }
+  const isCapoOrEditor = currentProfile?.ruolo === 'capo' || currentProfile?.ruolo === 'editor';
+  if (!salePayment) { toast(isCapoOrEditor ? 'Seleziona il metodo (Contanti, POS o Regalo)' : 'Seleziona il metodo (Contanti o POS)','warning'); return; }
+  // Il "Regalo" è riservato a capo/editor (i dipendenti non lo vedono nemmeno).
+  if (salePayment === 'Regalo' && !isCapoOrEditor) { toast('I regali sono riservati a capo/editor','warning'); return; }
   const p = scannedProduct;
   if (p.qty < sellQty) { toast('Scorta insufficiente! Disponibili: '+p.qty,'warning'); return; }
   const userName = ((currentProfile.nome||'')+(currentProfile.cognome?' '+currentProfile.cognome:'')).trim() || currentProfile.email;
