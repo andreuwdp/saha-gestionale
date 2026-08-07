@@ -1304,6 +1304,7 @@ function goTo(id) {
   });
   if (id !== 'vendita' && camActive) stopCam();
   if (id === 'dashboard') loadDashboard();
+  else if (id === 'vendita') loadTodaySales();
   else if (id === 'magazzino') loadProducts();
   else if (id === 'storico') loadStorico();
   else if (id === 'ordini') loadOrdini();
@@ -1896,8 +1897,10 @@ async function loadTodaySales() {
   // Regali di oggi: mostrati SOLO a capo/editor (la sezione Regalo è capo-only,
   // i dipendenti non fanno né vedono regali). Non contano come incasso.
   if (isCapo) {
-    const { data: regali } = await sb.from('regali').select('*').eq('giorno', today);
-    (regali||[]).forEach(r => items.push({ kind:'regalo', row:r, t: r.created_at || (today+'T12:00:00') }));
+    try {
+      const { data: regali } = await sb.from('regali').select('*').eq('giorno', today);
+      (regali||[]).forEach(r => items.push({ kind:'regalo', row:r, t: r.created_at || (today+'T12:00:00') }));
+    } catch(_) { /* problema tabella regali: non deve mai bloccare le vendite */ }
   }
   const el = document.getElementById('today-sales');
   if (!items.length) { el.innerHTML='<div style="color:var(--text3);font-size:12px;">Nessuna vendita '+(isDip?'tua ':'')+'ancora oggi.</div>'; return; }
