@@ -459,6 +459,10 @@ tr:hover td{background:var(--gold-glow);}
         <button class="nav-item" id="nav-shopify" onclick="goTo('shopify')">
           <span class="ni-icon">🛍️</span><span class="nav-label">Shopify</span>
         </button>
+        <div class="nav-section" id="nav-section-alex" style="display:none">Solo Alex</div>
+        <button class="nav-item" id="nav-controllo" onclick="goTo('controllo')" style="display:none">
+          <span class="ni-icon">🔍</span><span class="nav-label">Controllo Shopify</span>
+        </button>
         <div class="nav-section" id="nav-section-capo" style="display:none">Solo Capo</div>
         <button class="nav-item capo-only" id="nav-registro" onclick="goTo('registro')" style="display:none">
           <span class="ni-icon">📋</span><span class="nav-label">Registro attività</span>
@@ -847,6 +851,43 @@ tr:hover td{background:var(--gold-glow);}
   </div>
 </section>
 
+<!-- ══ PAGE: CONTROLLO SHOPIFY (solo Alex) ══ -->
+<section class="page" id="page-controllo">
+  <div class="sec-header">
+    <span class="sec-title">🔍 Controllo Shopify ↔ Gestionale</span>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button class="btn btn-gold" id="ctl-run-btn" onclick="ctlAnalyze()"><i class="ti ti-refresh"></i> Analizza ora</button>
+    </div>
+  </div>
+  <div class="card" style="margin-bottom:12px;">
+    <div style="font-size:12px;color:var(--text2);line-height:1.6;">
+      Confronta i prodotti del sito (Shopify) con quelli del gestionale. Non modifica nulla da solo:
+      ogni correzione parte solo quando premi il pulsante sulla riga.
+    </div>
+    <div id="ctl-status" style="margin-top:10px;font-size:12px;color:var(--text3);">Premi «Analizza ora» per iniziare.</div>
+    <div id="ctl-summary" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"></div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px;">
+    <div class="card-title"><i class="ti ti-arrows-diff"></i> Scorte diverse tra sito e gestionale</div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">Qui nascono le vendite online di prodotti che in negozio non ci sono. «Allinea» manda su Shopify la scorta del gestionale.</div>
+    <div style="margin-bottom:8px;"><button class="btn btn-outline btn-sm" id="ctl-alignall-btn" onclick="ctlAlignAll()" style="display:none;"><i class="ti ti-upload"></i> Allinea tutti su Shopify</button></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Prodotto</th><th>Gestionale</th><th>Sito</th><th></th></tr></thead><tbody id="ctl-stock-tbody"><tr><td colspan="4" style="text-align:center;padding:16px;color:var(--text3);">—</td></tr></tbody></table></div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px;">
+    <div class="card-title"><i class="ti ti-unlink"></i> Sul sito ma non nel gestionale</div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">Prodotti Shopify non collegati a nessun prodotto del gestionale: le vendite online di questi NON scalano le scorte.</div>
+    <div class="tbl-wrap"><table><thead><tr><th>Prodotto sul sito</th><th>Stato</th><th>Scorta sito</th><th>Possibile corrispondenza nel gestionale</th><th></th></tr></thead><tbody id="ctl-missing-tbody"><tr><td colspan="5" style="text-align:center;padding:16px;color:var(--text3);">—</td></tr></tbody></table></div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px;">
+    <div class="card-title"><i class="ti ti-copy"></i> Doppioni su Shopify</div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">«Stesso nome»: il nome coincide togliendo volumi e parole come Eau de Parfum. «Probabile»: cambia solo il marchio o la linea (es. Pride). «Stesso barcode»: stesso codice a barre.</div>
+    <div id="ctl-dup-list"><div style="text-align:center;padding:16px;color:var(--text3);font-size:12px;">—</div></div>
+  </div>
+</section>
+
 <!-- ══ PAGE: SHOPIFY ══ -->
 <section class="page" id="page-shopify">
   <div class="sec-header">
@@ -1221,6 +1262,10 @@ function setupRoleUI() {
     el.style.display = isCapo ? 'flex' : 'none';
   });
   document.getElementById('nav-section-capo').style.display = isCapo ? 'block' : 'none';
+  // Sezione "Controllo Shopify": visibile solo agli account di Alex
+  const alex = isAlexAccount();
+  document.getElementById('nav-section-alex').style.display = alex ? 'block' : 'none';
+  document.getElementById('nav-controllo').style.display = alex ? 'flex' : 'none';
   document.getElementById('reset-request-card').style.display = isCapo ? 'none' : 'block';
   // Capo e Editor non vedono presenze (hanno turni)
   if (isCapo) {
@@ -1281,12 +1326,13 @@ const PAGE_TITLES = {
   dashboard:'Dashboard', magazzino:'Magazzino', vendita:'Vendi — Scanner',
   ordini:'Ordini in arrivo', aggiungi:'Aggiungi prodotto', storico:'Storico vendite',
   export:'Esporta dati',spingere:'Prodotti da spingere',shopify:'Shopify', registro:'Registro attività', turni:'Turni',
-  regalo:'Regalo',
+  regalo:'Regalo', controllo:'Controllo Shopify',
   presenze:'Presenze', profilo:'Profilo', utenti:'Utenti',
   'reset-requests':'Richieste password'
 };
 
 function goTo(id) {
+  if (id === 'controllo' && !isAlexAccount()) id = 'dashboard';
   closeSB();
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
@@ -1318,6 +1364,7 @@ function goTo(id) {
   else if (id === 'export') initExportDates();
   else if (id === 'spingere') loadSpingere();
   else if (id === 'shopify') loadShopifyUI();
+  else if (id === 'controllo') { if (!_ctlRanOnce) ctlAnalyze(); }
 }
 
 // ══ SIDEBAR ══
@@ -3824,6 +3871,259 @@ async function shopifyFetchAllProducts(onProgress) {
     if (page > 40) break; // sicurezza (max ~10.000 prodotti)
   }
   return all;
+}
+
+// ══════════════════════════════════════════════════════════
+// CONTROLLO SHOPIFY ↔ GESTIONALE (sezione visibile solo ad Alex)
+// Tre controlli in sola lettura: scorte diverse, prodotti del sito non
+// collegati al gestionale, doppioni su Shopify. Le correzioni partono solo
+// dai pulsanti di riga (Allinea / Collega).
+// Nota: e' un filtro dell'interfaccia, non un permesso del database.
+// ══════════════════════════════════════════════════════════
+const ALEX_EMAILS = ['alex.andreuw@gmail.com', 'alex.andreuw02@gmail.com'];
+function isAlexAccount() {
+  const e = (currentProfile && currentProfile.email || '').toLowerCase().trim();
+  return ALEX_EMAILS.indexOf(e) >= 0;
+}
+
+// Parole di marchio/linea: se due titoli differiscono SOLO per queste, sono
+// probabilmente lo stesso profumo (es. "Lattafa Tharwah Gold" / "Lattafa Pride Tharwah Gold").
+const CTL_LINE_WORDS = ['pride','niche','emarati','collection','paris','prestige','luxury','parfums','parfumeur','extrait'];
+
+let _ctlRanOnce = false, _ctlBusy = false;
+let _ctlStock = [];        // righe "scorte diverse" (per Allinea tutti)
+let _ctlShopAdmin = '';    // dominio myshopify per i link all'admin
+
+function ctlEsc(s) { return escHtml(s == null ? '' : String(s)); }
+function ctlChip(label, n, cls) {
+  return '<span class="badge ' + cls + '" style="font-size:12px;padding:6px 10px;">' + label + ': <strong>' + n + '</strong></span>';
+}
+function ctlAdminLink(productId) {
+  if (!_ctlShopAdmin || !productId) return '';
+  return ' <a href="https://' + _ctlShopAdmin + '/admin/products/' + encodeURIComponent(productId) + '" target="_blank" rel="noopener" style="font-size:11px;color:var(--info);">apri ↗</a>';
+}
+
+async function ctlAnalyze() {
+  if (!isAlexAccount() || _ctlBusy) return;
+  _ctlBusy = true; _ctlRanOnce = true;
+  const st = document.getElementById('ctl-status');
+  const btn = document.getElementById('ctl-run-btn');
+  if (btn) btn.disabled = true;
+  try {
+    if (!shopifyConfig.connected) {
+      st.textContent = 'Collegamento a Shopify...';
+      const ok = await ensureShopifyConnection();
+      if (!ok) throw new Error('il gestionale non riesce a collegarsi a Shopify');
+    }
+    if (!_ctlShopAdmin) {
+      try { const s = await shopifyApi('shop.json'); _ctlShopAdmin = (s && s.shop && s.shop.myshopify_domain) || ''; } catch (_) {}
+    }
+    st.textContent = 'Scarico i prodotti del sito...';
+    const shopProducts = await shopifyFetchAllProducts((n) => { st.textContent = 'Scarico i prodotti del sito... ' + n; });
+    st.textContent = 'Leggo i prodotti del gestionale...';
+    const { data: gest, error } = await sb.from('products')
+      .select('id,name,brand,barcode,qty,shopify_product_id,shopify_variant_id');
+    if (error) throw new Error('lettura prodotti: ' + error.message);
+    const gestList = gest || [];
+
+    // Varianti Shopify "piatte" (un profumo = di solito una variante)
+    const variants = [];
+    shopProducts.forEach(p => (p.variants || []).forEach(v => variants.push({
+      productId: String(p.id), variantId: String(v.id),
+      title: p.title + (v.title && v.title !== 'Default Title' ? ' — ' + v.title : ''),
+      status: p.status || '', qty: Number(v.inventory_quantity) || 0,
+      tracked: v.inventory_management === 'shopify',
+      barcode: (v.barcode || '').trim(),
+    })));
+    const byVariant = {};
+    variants.forEach(v => { byVariant[v.variantId] = v; });
+    const gestByVariant = {};
+    gestList.forEach(g => { if (g.shopify_variant_id) gestByVariant[String(g.shopify_variant_id)] = g; });
+
+    // 1) Scorte diverse (prodotti collegati)
+    _ctlStock = [];
+    const brokenLinks = [];
+    gestList.forEach(g => {
+      if (!g.shopify_variant_id) return;
+      const v = byVariant[String(g.shopify_variant_id)];
+      if (!v) { brokenLinks.push(g); return; }
+      if (!v.tracked) return; // scorta non gestita da Shopify: niente da confrontare
+      const gq = Math.max(0, Number(g.qty) || 0);
+      if (gq !== v.qty) _ctlStock.push({ g, v, gq });
+    });
+    // Prima i casi pericolosi: il sito ne ha di piu' del negozio (vendite di merce che non c'e')
+    _ctlStock.sort((a, b) => (b.v.qty - b.gq) - (a.v.qty - a.gq));
+
+    // 2) Sul sito ma non nel gestionale
+    const brandWords = new Set(CTL_LINE_WORDS);
+    gestList.forEach(g => normName(g.brand).split(' ').forEach(t => { if (t.length > 2) brandWords.add(t); }));
+    shopProducts.forEach(p => normName(p.vendor).split(' ').forEach(t => { if (t.length > 2) brandWords.add(t); }));
+    const noBrandKey = (name) => shopifyCoreTokens(name).filter(t => !brandWords.has(t)).sort().join(' ');
+    const unlinkedGest = gestList.filter(g => !g.shopify_variant_id);
+    const gestByKey = {}, gestByCore = {};
+    unlinkedGest.forEach(g => {
+      const k = shopifyCoreKey(g.name); if (k) (gestByKey[k] = gestByKey[k] || []).push(g);
+      const c = noBrandKey(g.name); if (c) (gestByCore[c] = gestByCore[c] || []).push(g);
+    });
+    const missing = variants.filter(v => !gestByVariant[v.variantId])
+      .map(v => ({ v, match: (gestByKey[shopifyCoreKey(v.title)] || gestByCore[noBrandKey(v.title)] || [])[0] || null }));
+    missing.sort((a, b) => (b.match ? 1 : 0) - (a.match ? 1 : 0) || a.v.title.localeCompare(b.v.title));
+
+    // 3) Doppioni su Shopify
+    const dups = ctlFindDuplicates(shopProducts, brandWords);
+
+    // Render
+    ctlRenderStock(brokenLinks);
+    ctlRenderMissing(missing);
+    ctlRenderDups(dups);
+    const over = _ctlStock.filter(r => r.v.qty > r.gq).length;
+    document.getElementById('ctl-summary').innerHTML =
+      ctlChip('Scorte diverse', _ctlStock.length, _ctlStock.length ? 'badge-danger' : 'badge-ok') +
+      (over ? ctlChip('Sito con più pezzi del negozio', over, 'badge-danger') : '') +
+      ctlChip('Non collegati', missing.length, missing.length ? 'badge-warn' : 'badge-ok') +
+      ctlChip('Gruppi di doppioni', dups.length, dups.length ? 'badge-warn' : 'badge-ok') +
+      (brokenLinks.length ? ctlChip('Collegamenti rotti', brokenLinks.length, 'badge-danger') : '');
+    st.textContent = 'Analisi del ' + new Date().toLocaleString('it-IT') + ' — ' + shopProducts.length + ' prodotti sul sito, ' + gestList.length + ' nel gestionale.';
+  } catch (e) {
+    st.innerHTML = '<span style="color:var(--danger);">Errore: ' + ctlEsc(e.message) + '</span>';
+  } finally {
+    _ctlBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+function ctlFindDuplicates(shopProducts, brandWords) {
+  const items = shopProducts.map(p => {
+    const v = (p.variants || [])[0] || {};
+    const tokens = Array.from(new Set(shopifyCoreTokens(p.title)));
+    return { p, tokens, key: tokens.slice().sort().join(' '), barcode: (v.barcode || '').trim(), qty: Number(v.inventory_quantity) || 0 };
+  }).filter(it => it.tokens.length);
+  // Union-find: ogni coppia "uguale" unisce i due prodotti nello stesso gruppo
+  const parent = items.map((_, i) => i);
+  const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const reason = {};
+  const join = (a, b, why) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+    reason[a] = reason[a] || why; reason[b] = reason[b] || why;
+  };
+  const byKey = {}, byBarcode = {};
+  items.forEach((it, i) => {
+    if (byKey[it.key] != null) join(i, byKey[it.key], 'Stesso nome'); else byKey[it.key] = i;
+    if (it.barcode && it.barcode.length >= 6) {
+      if (byBarcode[it.barcode] != null) join(i, byBarcode[it.barcode], 'Stesso barcode'); else byBarcode[it.barcode] = i;
+    }
+  });
+  // "Probabile": stesso nome togliendo anche marchio e linea (Lattafa, Pride...)
+  const byCore = {};
+  items.forEach((it, i) => {
+    const core = it.tokens.filter(t => !brandWords.has(t)).sort().join(' ');
+    if (!core) return;
+    if (byCore[core] != null) join(i, byCore[core], 'Probabile'); else byCore[core] = i;
+  });
+  const groups = {};
+  items.forEach((it, i) => { const r = find(i); (groups[r] = groups[r] || []).push({ it, why: reason[i] }); });
+  return Object.values(groups).filter(g => g.length > 1)
+    .sort((a, b) => a[0].it.p.title.localeCompare(b[0].it.p.title));
+}
+
+function ctlRenderStock(brokenLinks) {
+  const tb = document.getElementById('ctl-stock-tbody');
+  const allBtn = document.getElementById('ctl-alignall-btn');
+  allBtn.style.display = _ctlStock.length > 1 ? '' : 'none';
+  let html = _ctlStock.map((r, i) => {
+    const danger = r.v.qty > r.gq;
+    return '<tr id="ctl-st-' + i + '"><td><div class="pname">' + ctlEsc(r.g.name) + '</div><div class="pbrand">' + ctlEsc(r.v.title) + ctlAdminLink(r.v.productId) + '</div></td>' +
+      '<td><strong>' + r.gq + '</strong></td>' +
+      '<td><span class="badge ' + (danger ? 'badge-danger' : 'badge-warn') + '">' + r.v.qty + '</span>' + (danger ? '<div style="font-size:10px;color:var(--danger);margin-top:2px;">vendibile online ma non in negozio</div>' : '') + '</td>' +
+      '<td><button class="btn btn-outline btn-sm" onclick="ctlAlign(' + i + ')"><i class="ti ti-upload"></i> Allinea</button></td></tr>';
+  }).join('');
+  html += brokenLinks.map(g =>
+    '<tr><td><div class="pname">' + ctlEsc(g.name) + '</div><div class="pbrand" style="color:var(--danger);">collegato a un prodotto che sul sito non esiste più</div></td><td><strong>' + (Number(g.qty) || 0) + '</strong></td><td>—</td><td></td></tr>'
+  ).join('');
+  tb.innerHTML = html || '<tr><td colspan="4" style="text-align:center;padding:16px;color:var(--success);">✅ Tutte le scorte coincidono.</td></tr>';
+}
+
+async function ctlAlign(i) {
+  const r = _ctlStock[i];
+  if (!r || r.done) return;
+  const row = document.getElementById('ctl-st-' + i);
+  const cell = row && row.lastElementChild;
+  if (cell) cell.innerHTML = '<span style="font-size:11px;color:var(--text3);">invio...</span>';
+  try {
+    const res = await shSendStockNow(r.g.id, false, false);
+    if (!res.ok) throw new Error(res.reason || 'invio non riuscito');
+    r.done = true;
+    if (cell) cell.innerHTML = '<span style="font-size:11px;color:var(--success);">✅ sito = ' + r.gq + '</span>';
+    await logActivity('Controllo Shopify: scorta allineata ' + r.g.name + ' (sito ' + r.v.qty + '→' + r.gq + ')', 'shopify');
+  } catch (e) {
+    if (cell) cell.innerHTML = '<span style="font-size:11px;color:var(--danger);">' + ctlEsc(e.message) + '</span>';
+  }
+}
+
+async function ctlAlignAll() {
+  const todo = _ctlStock.filter(r => !r.done).length;
+  if (!todo) return;
+  if (!confirm('Mando su Shopify la scorta del gestionale per ' + todo + ' prodotti. Continuare?')) return;
+  for (let i = 0; i < _ctlStock.length; i++) { if (!_ctlStock[i].done) await ctlAlign(i); }
+  toast('Scorte allineate');
+}
+
+let _ctlMissing = [];
+function ctlRenderMissing(missing) {
+  _ctlMissing = missing;
+  const tb = document.getElementById('ctl-missing-tbody');
+  tb.innerHTML = missing.map((m, i) => {
+    const v = m.v;
+    const stato = v.status === 'active' ? '<span class="badge badge-ok">online</span>'
+      : v.status === 'draft' ? '<span class="badge badge-gold">bozza</span>'
+      : '<span class="badge badge-gold">' + ctlEsc(v.status || '—') + '</span>';
+    const match = m.match
+      ? '<div class="pname">' + ctlEsc(m.match.name) + '</div><div class="pbrand">scorta ' + (Number(m.match.qty) || 0) + ' · non collegato</div>'
+      : '<span style="font-size:11px;color:var(--text3);">nessuna</span>';
+    const act = m.match ? '<button class="btn btn-outline btn-sm" onclick="ctlLink(' + i + ')"><i class="ti ti-link"></i> Collega</button>' : '';
+    return '<tr id="ctl-mi-' + i + '"><td><div class="pname">' + ctlEsc(v.title) + '</div><div class="pbrand">' + ctlAdminLink(v.productId) + '</div></td><td>' + stato + '</td><td>' + v.qty + '</td><td>' + match + '</td><td>' + act + '</td></tr>';
+  }).join('') || '<tr><td colspan="5" style="text-align:center;padding:16px;color:var(--success);">✅ Tutti i prodotti del sito sono nel gestionale.</td></tr>';
+}
+
+async function ctlLink(i) {
+  const m = _ctlMissing[i];
+  if (!m || !m.match || m.done) return;
+  if (!confirm('Collego il prodotto del sito\n«' + m.v.title + '»\nal prodotto del gestionale\n«' + m.match.name + '»?\n\nDopo, le vendite online scaleranno questa scorta.')) return;
+  const cell = document.getElementById('ctl-mi-' + i).lastElementChild;
+  cell.innerHTML = '<span style="font-size:11px;color:var(--text3);">collego...</span>';
+  try {
+    const { error } = await sb.from('products').update({
+      shopify_product_id: m.v.productId, shopify_variant_id: m.v.variantId,
+      shopify_inventory_item_id: null, updated_at: new Date().toISOString()
+    }).eq('id', m.match.id).is('shopify_variant_id', null);
+    if (error) throw new Error(error.message);
+    m.done = true;
+    cell.innerHTML = '<span style="font-size:11px;color:var(--success);">✅ collegato</span>';
+    await logActivity('Controllo Shopify: collegato ' + m.match.name + ' ↔ ' + m.v.title, 'shopify');
+  } catch (e) {
+    cell.innerHTML = '<span style="font-size:11px;color:var(--danger);">' + ctlEsc(e.message) + '</span>';
+  }
+}
+
+function ctlRenderDups(groups) {
+  const box = document.getElementById('ctl-dup-list');
+  if (!groups.length) { box.innerHTML = '<div style="text-align:center;padding:16px;color:var(--success);font-size:12px;">✅ Nessun doppione trovato.</div>'; return; }
+  box.innerHTML = groups.map(g => {
+    const why = g.some(x => x.why === 'Stesso barcode') ? 'Stesso barcode' : g.some(x => x.why === 'Stesso nome') ? 'Stesso nome' : 'Probabile';
+    const cls = why === 'Probabile' ? 'badge-gold' : 'badge-warn';
+    return '<div class="tbl-wrap" style="margin-bottom:10px;"><table><thead><tr><th colspan="3"><span class="badge ' + cls + '">' + why + '</span> ' + g.length + ' prodotti</th></tr></thead><tbody>' +
+      g.map(x => {
+        const p = x.it.p;
+        const inGest = (p.variants || []).some(v => _ctlIsLinked(String(v.id)));
+        return '<tr><td><div class="pname">' + ctlEsc(p.title) + '</div><div class="pbrand">' + ctlEsc(p.status || '') + (x.it.barcode ? ' · barcode ' + ctlEsc(x.it.barcode) : '') + ctlAdminLink(String(p.id)) + '</div></td>' +
+          '<td>scorta ' + x.it.qty + '</td>' +
+          '<td>' + (inGest ? '<span class="badge badge-ok">nel gestionale</span>' : '<span class="badge badge-danger">non collegato</span>') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }).join('');
+}
+function _ctlIsLinked(variantId) {
+  return !_ctlMissing.some(m => m.v.variantId === variantId);
 }
 
 let _shExportPlan = []; // mancanti da creare (popolato dall'analisi)
