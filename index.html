@@ -869,6 +869,13 @@ tr:hover td{background:var(--gold-glow);}
   </div>
 
   <div class="card" style="margin-bottom:12px;">
+    <div class="card-title"><i class="ti ti-clock-play"></i> Sincronizzazione automatica (ogni 15 minuti)</div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">Gira sul server, anche a negozio chiuso: porta la scorta del sito uguale a quella del gestionale per tutti i prodotti collegati. I prodotti non collegati non li tocca.</div>
+    <div id="ctl-autosync" style="font-size:12px;color:var(--text2);">—</div>
+    <div style="margin-top:8px;"><button class="btn btn-outline btn-sm" id="ctl-syncnow-btn" onclick="ctlSyncNow()"><i class="ti ti-player-play"></i> Sincronizza ora</button></div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px;">
     <div class="card-title"><i class="ti ti-arrows-diff"></i> Scorte diverse tra sito e gestionale</div>
     <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">Qui nascono le vendite online di prodotti che in negozio non ci sono. «Allinea» manda su Shopify la scorta del gestionale.</div>
     <div style="margin-bottom:8px;"><button class="btn btn-outline btn-sm" id="ctl-alignall-btn" onclick="ctlAlignAll()" style="display:none;"><i class="ti ti-upload"></i> Allinea tutti su Shopify</button></div>
@@ -1364,7 +1371,7 @@ function goTo(id) {
   else if (id === 'export') initExportDates();
   else if (id === 'spingere') loadSpingere();
   else if (id === 'shopify') loadShopifyUI();
-  else if (id === 'controllo') { if (!_ctlRanOnce) ctlAnalyze(); }
+  else if (id === 'controllo') { ctlLoadAutoSync(); if (!_ctlRanOnce) ctlAnalyze(); }
 }
 
 // ══ SIDEBAR ══
@@ -3967,7 +3974,9 @@ async function ctlAnalyze() {
     });
     const missing = variants.filter(v => !gestByVariant[v.variantId])
       .map(v => ({ v, match: (gestByKey[shopifyCoreKey(v.title)] || gestByCore[noBrandKey(v.title)] || [])[0] || null }));
-    missing.sort((a, b) => (b.match ? 1 : 0) - (a.match ? 1 : 0) || a.v.title.localeCompare(b.v.title));
+    // Prima quelli in vendita sul sito (attivi con scorta): si vendono senza controllo del gestionale
+    const selling = m => m.v.status === 'active' && m.v.qty > 0;
+    missing.sort((a, b) => (selling(b) ? 1 : 0) - (selling(a) ? 1 : 0) || b.v.qty - a.v.qty || a.v.title.localeCompare(b.v.title));
 
     // 3) Doppioni su Shopify
     const dups = ctlFindDuplicates(shopProducts, brandWords);
@@ -3981,6 +3990,7 @@ async function ctlAnalyze() {
       ctlChip('Scorte diverse', _ctlStock.length, _ctlStock.length ? 'badge-danger' : 'badge-ok') +
       (over ? ctlChip('Sito con più pezzi del negozio', over, 'badge-danger') : '') +
       ctlChip('Non collegati', missing.length, missing.length ? 'badge-warn' : 'badge-ok') +
+      (missing.filter(m => m.v.status === 'active' && m.v.qty > 0).length ? ctlChip('In vendita senza controllo', missing.filter(m => m.v.status === 'active' && m.v.qty > 0).length, 'badge-danger') : '') +
       ctlChip('Gruppi di doppioni', dups.length, dups.length ? 'badge-warn' : 'badge-ok') +
       (brokenLinks.length ? ctlChip('Collegamenti rotti', brokenLinks.length, 'badge-danger') : '');
     st.textContent = 'Analisi del ' + new Date().toLocaleString('it-IT') + ' — ' + shopProducts.length + ' prodotti sul sito, ' + gestList.length + ' nel gestionale.';
@@ -4082,7 +4092,7 @@ function ctlRenderMissing(missing) {
       ? '<div class="pname">' + ctlEsc(m.match.name) + '</div><div class="pbrand">scorta ' + (Number(m.match.qty) || 0) + ' · non collegato</div>'
       : '<span style="font-size:11px;color:var(--text3);">nessuna</span>';
     const act = m.match ? '<button class="btn btn-outline btn-sm" onclick="ctlLink(' + i + ')"><i class="ti ti-link"></i> Collega</button>' : '';
-    return '<tr id="ctl-mi-' + i + '"><td><div class="pname">' + ctlEsc(v.title) + '</div><div class="pbrand">' + ctlAdminLink(v.productId) + '</div></td><td>' + stato + '</td><td>' + v.qty + '</td><td>' + match + '</td><td>' + act + '</td></tr>';
+    return '<tr id="ctl-mi-' + i + '"><td><div class="pname">' + ctlEsc(v.title) + '</div><div class="pbrand">' + ctlAdminLink(v.productId) + '</div></td><td>' + stato + '</td><td>' + ((v.status === 'active' && v.qty > 0) ? '<span class="badge badge-danger">' + v.qty + '</span><div style="font-size:10px;color:var(--danger);margin-top:2px;">in vendita senza controllo</div>' : v.qty) + '</td><td>' + match + '</td><td>' + act + '</td></tr>';
   }).join('') || '<tr><td colspan="5" style="text-align:center;padding:16px;color:var(--success);">✅ Tutti i prodotti del sito sono nel gestionale.</td></tr>';
 }
 
@@ -4122,6 +4132,51 @@ function ctlRenderDups(groups) {
       }).join('') + '</tbody></table></div>';
   }).join('');
 }
+// Ultimi giri della sincronizzazione automatica (tabella sync_runs)
+async function ctlLoadAutoSync() {
+  const box = document.getElementById('ctl-autosync');
+  if (!box) return;
+  try {
+    const { data, error } = await sb.from('sync_runs')
+      .select('ran_at,source,checked,fixed_count,unlinked_count,fixed,errors')
+      .order('ran_at', { ascending: false }).limit(20);
+    if (error) throw new Error(error.message);
+    if (!data || !data.length) { box.textContent = 'Nessun giro ancora registrato: il primo parte entro 15 minuti.'; return; }
+    const last = data[0];
+    const errs = Array.isArray(last.errors) ? last.errors : [];
+    const ago = Math.round((Date.now() - new Date(last.ran_at).getTime()) / 60000);
+    let html = '<div>Ultimo giro: <strong>' + new Date(last.ran_at).toLocaleString('it-IT') + '</strong> (' + ago + ' min fa) — ' +
+      (last.checked || 0) + ' prodotti controllati, <strong>' + (last.fixed_count || 0) + '</strong> scorte corrette' +
+      (errs.length ? ' · <span style="color:var(--danger);">errori: ' + ctlEsc(errs.join(' | ')) + '</span>' : '') + '</div>';
+    if (ago > 40) html += '<div style="color:var(--danger);margin-top:4px;">⚠️ La sincronizzazione non gira da più di 40 minuti.</div>';
+    const fixes = [];
+    data.forEach(r => (Array.isArray(r.fixed) ? r.fixed : []).forEach(f => fixes.push({ at: r.ran_at, f })));
+    if (fixes.length) {
+      html += '<div style="margin-top:8px;font-size:11px;color:var(--text3);">Ultime correzioni:</div><ul style="margin:4px 0 0 18px;font-size:12px;">' +
+        fixes.slice(0, 10).map(x => '<li>' + ctlEsc(x.f.name) + ': sito ' + x.f.from + ' → ' + x.f.to + ' <span style="color:var(--text3);">(' + new Date(x.at).toLocaleString('it-IT') + ')</span></li>').join('') + '</ul>';
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    box.innerHTML = '<span style="color:var(--danger);">Impossibile leggere i giri: ' + ctlEsc(e.message) + '</span>';
+  }
+}
+
+async function ctlSyncNow() {
+  const btn = document.getElementById('ctl-syncnow-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const { data, error } = await sb.functions.invoke('shopify-auto-sync', { body: { source: 'manuale' } });
+    if (error) throw new Error(error.message);
+    toast('Sincronizzazione fatta: ' + ((data && data.fixed_count) || 0) + ' scorte corrette');
+    await ctlLoadAutoSync();
+    if (data && data.fixed_count) ctlAnalyze();
+  } catch (e) {
+    toast('Sincronizzazione non riuscita: ' + e.message, 'danger');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function _ctlIsLinked(variantId) {
   return !_ctlMissing.some(m => m.v.variantId === variantId);
 }
