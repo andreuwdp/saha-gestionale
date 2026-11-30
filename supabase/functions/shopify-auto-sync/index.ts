@@ -2,7 +2,10 @@
 // Gira da sola ogni 15 minuti (pg_cron). Regola: COMANDA IL GESTIONALE.
 //  - Prodotti collegati (products.shopify_variant_id): se la scorta "disponibile"
 //    su Shopify e' diversa da quella del gestionale, la porta uguale al gestionale.
-//  - Prodotti del sito NON collegati al gestionale: solo segnalati (non si toccano).
+//  - Prodotti del sito NON collegati al gestionale (attivi o bozza): scorta online
+//    portata a 0 finche' qualcuno non li collega (dal 30/11/2026, scelta di Alex).
+//  - Varianti con "continua a vendere quando esaurito" o con scorta non tracciata:
+//    solo SEGNALATE (vendono senza limiti), non modificate.
 //  - Salta i prodotti con un ordine online appena arrivato e non ancora registrato
 //    dal webhook, per non rimettere in vendita un pezzo appena venduto.
 // Ogni giro lascia un riepilogo nella tabella sync_runs (letto dalla sezione
@@ -61,7 +64,7 @@ async function fetchAllProducts(): Promise<any[]> {
   let all: any[] = [];
   let sinceId = 0;
   for (let page = 0; page < 40; page++) {
-    const d = await shopify(`products.json?limit=250&since_id=${sinceId}&fields=id,title,status,variants`);
+    const d = await shopify(`products.json?limit=250&since_id=${sinceId}&fields=id,title,status,product_type,variants`);
     const batch = d.products ?? [];
     all = all.concat(batch);
     if (batch.length < 250) break;
@@ -85,6 +88,8 @@ Deno.serve(async (req) => {
   let unlinked: any[] = [];
   let skipped: any[] = [];
   let broken: any[] = [];
+  const zeroed: any[] = [];
+  const sellsUnlimited: any[] = [];
   let checked = 0;
 
   try {
@@ -131,19 +136,34 @@ Deno.serve(async (req) => {
     }
 
     for (const p of shopProducts) {
+      if (p.status === "archived") continue;
+      if (/gift\s*card|carta regalo|buono regalo/i.test(String(p.product_type || "") + " " + String(p.title || ""))) continue;
       for (const v of p.variants ?? []) {
         const vid = String(v.id);
         const g = gestByVariant.get(vid);
+        const tracked = v.inventory_management === "shopify";
+        const have = Number(v.inventory_quantity) || 0;
+
+        // Vende anche a scorta 0 (opzione attiva o scorta non tracciata): solo segnalato.
+        if (v.inventory_policy === "continue" || !tracked) {
+          sellsUnlimited.push({ product_id: String(p.id), title: p.title, motivo: !tracked ? "scorta non tracciata" : "continua a vendere se esaurito", collegato: !!g });
+        }
+
         if (!g) {
-          if (p.status === "active" && (Number(v.inventory_quantity) || 0) > 0) {
-            unlinked.push({ product_id: String(p.id), title: p.title, qty: Number(v.inventory_quantity) || 0 });
+          // Non collegato: deve risultare 0 online finche' non viene collegato al gestionale.
+          if (tracked && have !== 0) {
+            if (have > 0) unlinked.push({ product_id: String(p.id), title: p.title, qty: have, status: p.status });
+            if (dryRun) { zeroed.push({ product_id: String(p.id), title: p.title, from: have, dry: true }); continue; }
+            try {
+              await shopify("inventory_levels/set.json", "POST", { location_id: locationId, inventory_item_id: v.inventory_item_id, available: 0 });
+              zeroed.push({ product_id: String(p.id), title: p.title, from: have });
+            } catch (e) { errors.push(`${p.title} (azzeramento): ${(e as Error).message}`); }
           }
           continue;
         }
-        if (v.inventory_management !== "shopify") continue; // scorta non gestita da Shopify
+        if (!tracked) continue; // scorta non tracciata: segnalata sopra, non si tocca
         checked++;
         const want = Math.max(0, Math.round(Number(g.qty) || 0));
-        const have = Number(v.inventory_quantity) || 0;
         if (want === have) continue;
         if (pendingVariants.has(vid)) { skipped.push({ name: g.name, reason: "ordine online in arrivo" }); continue; }
         if (dryRun) { fixed.push({ id: g.id, name: g.name, from: have, to: want, dry: true }); continue; }
@@ -164,14 +184,22 @@ Deno.serve(async (req) => {
   unlinked.sort((a, b) => b.qty - a.qty);
   const summary = {
     dry_run: dryRun, source, checked, fixed_count: fixed.length, unlinked_count: unlinked.length,
-    broken_count: broken.length, fixed, unlinked, broken, skipped, errors, ms: Date.now() - started,
+    broken_count: broken.length, zeroed_count: zeroed.length, fixed, unlinked, broken, zeroed, policy_fixed: sellsUnlimited, skipped, errors, ms: Date.now() - started,
   };
 
   if (!dryRun) {
     await sb.from("sync_runs").insert({
       source, checked, fixed_count: fixed.length, unlinked_count: unlinked.length,
       fixed, unlinked, skipped, errors, ms: summary.ms, broken, broken_count: broken.length,
+      zeroed, zeroed_count: zeroed.length, policy_fixed: sellsUnlimited,
     });
+    if (zeroed.length) {
+      await sb.from("activity_log").insert({
+        user_name: "Sync automatica", ruolo: "sistema", page: "shopify",
+        action: `Sync automatica: ${zeroed.length} prodotti non collegati messi a 0 online`,
+        details: zeroed.map((z) => `${z.title} (${z.from}→0)`).join("; ").slice(0, 1000),
+      });
+    }
     if (fixed.length) {
       await sb.from("activity_log").insert({
         user_name: "Sync automatica", ruolo: "sistema", page: "shopify",
