@@ -3926,7 +3926,12 @@ async function ctlAnalyze() {
       try { const s = await shopifyApi('shop.json'); _ctlShopAdmin = (s && s.shop && s.shop.myshopify_domain) || ''; } catch (_) {}
     }
     st.textContent = 'Scarico i prodotti del sito...';
-    const shopProducts = await shopifyFetchAllProducts((n) => { st.textContent = 'Scarico i prodotti del sito... ' + n; });
+    const allShop = await shopifyFetchAllProducts((n) => { st.textContent = 'Scarico i prodotti del sito... ' + n; });
+    // Gli archiviati non sono sul sito e non si vendono: non li conto (ne' mancanti ne' doppioni)
+    const shopProducts = allShop.filter(p => p.status !== 'archived');
+    const archivedCount = allShop.length - shopProducts.length;
+    const allVariantIds = new Set();
+    allShop.forEach(p => (p.variants || []).forEach(v => allVariantIds.add(String(v.id))));
     st.textContent = 'Leggo i prodotti del gestionale...';
     const { data: gest, error } = await sb.from('products')
       .select('id,name,brand,barcode,qty,shopify_product_id,shopify_variant_id');
@@ -3953,7 +3958,7 @@ async function ctlAnalyze() {
     gestList.forEach(g => {
       if (!g.shopify_variant_id) return;
       const v = byVariant[String(g.shopify_variant_id)];
-      if (!v) { brokenLinks.push(g); return; }
+      if (!v) { if (!allVariantIds.has(String(g.shopify_variant_id))) brokenLinks.push(g); return; } // collegato a un archiviato: nessun controllo
       if (!v.tracked) return; // scorta non gestita da Shopify: niente da confrontare
       const gq = Math.max(0, Number(g.qty) || 0);
       if (gq !== v.qty) _ctlStock.push({ g, v, gq });
@@ -3993,7 +3998,7 @@ async function ctlAnalyze() {
       (missing.filter(m => m.v.status === 'active' && m.v.qty > 0).length ? ctlChip('In vendita senza controllo', missing.filter(m => m.v.status === 'active' && m.v.qty > 0).length, 'badge-danger') : '') +
       ctlChip('Gruppi di doppioni', dups.length, dups.length ? 'badge-warn' : 'badge-ok') +
       (brokenLinks.length ? ctlChip('Collegamenti rotti', brokenLinks.length, 'badge-danger') : '');
-    st.textContent = 'Analisi del ' + new Date().toLocaleString('it-IT') + ' — ' + shopProducts.length + ' prodotti sul sito, ' + gestList.length + ' nel gestionale.';
+    st.textContent = 'Analisi del ' + new Date().toLocaleString('it-IT') + ' — ' + shopProducts.length + ' prodotti sul sito (più ' + archivedCount + ' archiviati, esclusi), ' + gestList.length + ' nel gestionale.';
   } catch (e) {
     st.innerHTML = '<span style="color:var(--danger);">Errore: ' + ctlEsc(e.message) + '</span>';
   } finally {
