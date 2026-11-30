@@ -84,6 +84,7 @@ Deno.serve(async (req) => {
   const errors: string[] = [];
   let unlinked: any[] = [];
   let skipped: any[] = [];
+  let broken: any[] = [];
   let checked = 0;
 
   try {
@@ -122,6 +123,13 @@ Deno.serve(async (req) => {
     const gestByVariant = new Map<string, any>();
     for (const g of gestRes.data ?? []) if (g.shopify_variant_id) gestByVariant.set(String(g.shopify_variant_id), g);
 
+    // Collegamenti rotti: prodotti del gestionale collegati a una variante che sul sito non esiste piu'
+    const shopVariantIds = new Set<string>();
+    for (const p of shopProducts) for (const v of p.variants ?? []) shopVariantIds.add(String(v.id));
+    for (const g of gestRes.data ?? []) {
+      if (g.shopify_variant_id && !shopVariantIds.has(String(g.shopify_variant_id))) broken.push({ id: g.id, name: g.name, qty: g.qty });
+    }
+
     for (const p of shopProducts) {
       for (const v of p.variants ?? []) {
         const vid = String(v.id);
@@ -156,13 +164,13 @@ Deno.serve(async (req) => {
   unlinked.sort((a, b) => b.qty - a.qty);
   const summary = {
     dry_run: dryRun, source, checked, fixed_count: fixed.length, unlinked_count: unlinked.length,
-    fixed, unlinked, skipped, errors, ms: Date.now() - started,
+    broken_count: broken.length, fixed, unlinked, broken, skipped, errors, ms: Date.now() - started,
   };
 
   if (!dryRun) {
     await sb.from("sync_runs").insert({
       source, checked, fixed_count: fixed.length, unlinked_count: unlinked.length,
-      fixed, unlinked, skipped, errors, ms: summary.ms,
+      fixed, unlinked, skipped, errors, ms: summary.ms, broken, broken_count: broken.length,
     });
     if (fixed.length) {
       await sb.from("activity_log").insert({
